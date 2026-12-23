@@ -141,6 +141,12 @@ jobs:
           build/smoke-wheel/bin/python scripts/check_installed_package.py \
             --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx \
             --output-dir build/ci-smoke-wheel
+          for wheel in dist/*.whl; do
+            build/smoke-wheel/bin/python -m pip install "${wheel}[docx]"
+          done
+          build/smoke-wheel/bin/python scripts/check_installed_package.py \
+            --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx \
+            --output-dir build/ci-smoke-wheel-docx --with-docx
 
       - name: Smoke-test sdist installation
         run: |
@@ -149,6 +155,12 @@ jobs:
           build/smoke-sdist/bin/python scripts/check_installed_package.py \
             --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx \
             --output-dir build/ci-smoke-sdist
+          for sdist in dist/*.tar.gz; do
+            build/smoke-sdist/bin/python -m pip install "${sdist}[docx]"
+          done
+          build/smoke-sdist/bin/python scripts/check_installed_package.py \
+            --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx \
+            --output-dir build/ci-smoke-sdist-docx --with-docx
 
       - name: Upload distributions
         uses: actions/upload-artifact@v7

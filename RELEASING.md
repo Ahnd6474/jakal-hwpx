@@ -64,6 +64,23 @@ python -m build
 python -m twine check dist/*
 ```
 
+Use a clean virtual environment to smoke-test the wheel, first without the optional
+backend and then with the DOCX extra. On PowerShell:
+
+```powershell
+python -m venv build/smoke-b2-wheel
+$wheelArtifact = (Get-Item dist/jakal_hwpx-1.1.0b2-py3-none-any.whl).FullName
+& build/smoke-b2-wheel/Scripts/python.exe -m pip install $wheelArtifact
+& build/smoke-b2-wheel/Scripts/python.exe scripts/check_installed_package.py --expected-version 1.1.0b2 --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx --output-dir build/smoke-b2-wheel/core
+& build/smoke-b2-wheel/Scripts/python.exe -m pip install "${wheelArtifact}[docx]"
+& build/smoke-b2-wheel/Scripts/python.exe scripts/check_installed_package.py --expected-version 1.1.0b2 --with-docx --sample-path examples/samples/hwpx/math_template_2_formula_fixed.hwpx --output-dir build/smoke-b2-wheel/docx
+```
+
+Repeat in another clean environment using `dist/jakal_hwpx-1.1.0b2.tar.gz`.
+The core smoke check also verifies HWP authoring with the bundled profile.
+The DOCX smoke check exercises transactional text/table editing, unchanged saves,
+and DOCX→HWPX→DOCX text, table and bold-format preservation.
+
 ## TestPyPI
 
 After a clean local gate:
