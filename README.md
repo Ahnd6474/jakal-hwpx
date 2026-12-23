@@ -15,10 +15,11 @@ The package exposes a shared document API and format-specific implementations:
 ## Installation
 
 Requires Python 3.11 or newer. Tested on CPython 3.11–3.15.
+This README describes the `1.1.0b2` beta:
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install jakal-hwpx
+python -m pip install --upgrade "jakal-hwpx==1.1.0b2"
 ```
 
 For local development:
@@ -75,8 +76,11 @@ python -m pip install -e ".[docx]"
 
 The bundled addon lives in `jakal_hwpx.addons.docx` and shares the core library's
 release. The default HWP/HWPX installation does not require python-docx; the addon
-and its backend load only when requested. DOCX is a beta API in `1.1.0b1`;
+and its backend load only when requested. DOCX is a beta API in `1.1.0b2`;
 behavior and fidelity may change before the stable `1.1.0` release.
+
+See the [1.1.0b2 release notes](docs/releases/1.1.0b2.md) for the Word editing,
+round-trip fidelity, and Python 3.15 updates.
 
 #### Create a Word document
 

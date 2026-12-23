@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jakal-hwpx"
-version = "1.1.0b1"
+version = "1.1.0b2"
 description = "HWP/HWPX reader/editor/writer with an optional beta DOCX addon for Python"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

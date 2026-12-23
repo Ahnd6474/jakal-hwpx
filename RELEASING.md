@@ -13,6 +13,7 @@ Before tagging a release:
    - `README.md`
    - `HWPX_MODULE.md`
    - `docs/hwpx-document.md`
+   - the release notes under `docs/releases/`
 3. Re-run the focused tests for the changed surface.
 4. Rebuild `dist/`.
 5. Run `twine check`.
@@ -108,7 +109,7 @@ Then verify installation:
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple jakal-hwpx
+python -m pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple "jakal-hwpx==1.1.0b2"
 python -c "from jakal_hwpx import HwpxDocument; print(HwpxDocument)"
 ```
 
