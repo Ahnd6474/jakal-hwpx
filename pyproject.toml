@@ -49,7 +49,7 @@ dev = [
   "python-docx>=1.2,<2",
   "ruff>=0.17.8,<0.18",
   "setuptools>=77",
-  "tox>=4,<5",
+  "tox>=4.71.1,<5",
   "twine>=5.0",
 ]
 lint = ["mypy>=2.5,<3", "ruff>=0.17.8,<0.18", "python-docx>=1.2,<2"]
