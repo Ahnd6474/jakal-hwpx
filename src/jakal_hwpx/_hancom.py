@@ -123,5 +123,7 @@ def _is_transient_hancom_failure(detail: str) -> bool:
             "rpc server is unavailable",
             "0x800706be",
             "0x800706ba",
+            # ERROR_PROCESS_ABORTED from the short-lived Windows registry task.
+            "temporary registry bridge task failed with result -2147023829",
         )
     )

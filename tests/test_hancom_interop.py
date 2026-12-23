@@ -69,7 +69,11 @@ def test_convert_document_always_passes_security_module_install_root(monkeypatch
     assert "-SkipSecurityModuleRegistration" not in commands[0]
 
 
-def test_convert_document_retries_transient_hancom_rpc_failure(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure_detail", [
+    "The remote procedure call failed. (Exception from HRESULT: 0x800706BE)",
+    "The temporary registry bridge task failed with result -2147023829.",
+])
+def test_convert_document_retries_transient_hancom_failure(monkeypatch, tmp_path: Path, failure_detail: str) -> None:
     input_path = tmp_path / "input.hwp"
     output_path = tmp_path / "output.hwpx"
     script_path = tmp_path / "run_hancom_smoke_validation.ps1"
@@ -93,7 +97,7 @@ def test_convert_document_retries_transient_hancom_rpc_failure(monkeypatch, tmp_
                 command,
                 1,
                 stdout="",
-                stderr="The remote procedure call failed. (Exception from HRESULT: 0x800706BE)",
+                stderr=failure_detail,
             )
         output_path.write_text("<hwpx />", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -105,6 +109,26 @@ def test_convert_document_retries_transient_hancom_rpc_failure(monkeypatch, tmp_
 
     assert result == output_path.resolve()
     assert len(commands) == 2
+
+
+def test_convert_document_does_not_hide_persistent_registry_task_abort(monkeypatch, tmp_path: Path) -> None:
+    input_path = tmp_path / "input.hwp"
+    input_path.write_bytes(b"fake-hwp")
+    script_path = tmp_path / "smoke.ps1"
+    script_path.write_text("exit 0", encoding="utf-8")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            command, 1, stdout="", stderr="The temporary registry bridge task failed with result -2147023829."
+        )
+
+    monkeypatch.setattr(hancom, "_smoke_script_path", lambda: script_path)
+    monkeypatch.setattr(hancom.subprocess, "run", fake_run)
+    with pytest.raises(HancomInteropError, match="registry bridge task failed"):
+        hancom.convert_document(input_path, tmp_path / "output.hwpx", "HWPX", retry_count=1)
+    assert len(calls) == 2
 
 
 def test_convert_document_rejects_skip_security_module_registration(tmp_path: Path) -> None:
