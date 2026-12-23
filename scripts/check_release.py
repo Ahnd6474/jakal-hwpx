@@ -47,6 +47,7 @@ REQUIRED_WHEEL_PATTERNS = (
     "jakal_hwpx/_hancom_hwpx_write.py",
     "jakal_hwpx/_hancom_hwpx_settings.py",
     "jakal_hwpx/_hancom_hwpx_styles.py",
+    "jakal_hwpx/_hancom_text_layout.py",
     "jakal_hwpx/_hwp_validation.py",
     "jakal_hwpx/_hwp_binary_authoring.py",
     "jakal_hwpx/_hwp_binary_sections.py",
@@ -69,6 +70,8 @@ REQUIRED_WHEEL_PATTERNS = (
     "jakal_hwpx/addons/docx/formatting.py",
     "jakal_hwpx/addons/docx/pictures.py",
     "jakal_hwpx/addons/docx/native_effects.py",
+    "jakal_hwpx/addons/docx/native_properties.py",
+    "jakal_hwpx/addons/docx/hwpx_properties.py",
     "jakal_hwpx/addons/docx/fields.py",
     "jakal_hwpx/addons/docx/textboxes.py",
     "jakal_hwpx/addons/docx/editing.py",
@@ -126,6 +129,11 @@ REQUIRED_WHEEL_PATTERNS = (
     "jakal_hwpx/elements.py",
     "jakal_hwpx/parts.py",
     "jakal_hwpx/py.typed",
+    "jakal_hwpx/bundled_hwp_profile/base.hwp",
+    "jakal_hwpx/bundled_hwp_profile/table.hwp",
+    "jakal_hwpx/bundled_hwp_profile/picture.hwp",
+    "jakal_hwpx/bundled_hwp_profile/hyperlink.hwp",
+    "jakal_hwpx/bundled_hwp_profile/profile.json",
 )
 REQUIRED_SDIST_PATTERNS = tuple(f"src/{path}" for path in REQUIRED_WHEEL_PATTERNS)
 OPTIONAL_TOP_LEVEL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
@@ -138,12 +146,16 @@ def extract_version(pattern: str, text: str, source: Path) -> str:
     return match.group(1)
 
 
-def read_versions() -> str:
+def read_versions(expected_version: str | None = None) -> str:
     pyproject_version = extract_version(r'^version = "([^"]+)"$', PYPROJECT.read_text(encoding="utf-8"), PYPROJECT)
     init_version = extract_version(r'^__version__ = "([^"]+)"$', INIT_FILE.read_text(encoding="utf-8"), INIT_FILE)
     if pyproject_version != init_version:
         raise RuntimeError(
             f"Version mismatch: pyproject.toml has {pyproject_version}, src/jakal_hwpx/__init__.py has {init_version}"
+        )
+    if expected_version and expected_version.removeprefix("v") != pyproject_version:
+        raise RuntimeError(
+            f"Release tag/version {expected_version!r} does not match package version {pyproject_version!r}"
         )
     return pyproject_version
 
@@ -375,6 +387,10 @@ def _validate_gate_thresholds(
         if hancom_corpus_summary is None:
             failures.append("Release profile requires Hancom corpus smoke results.")
         else:
+            if not hancom_corpus_summary["ok"]:
+                failures.append(f"Hancom corpus smoke validation failed: {hancom_corpus_summary['errors']!r}.")
+            if hancom_corpus_summary["case_count"] == 0:
+                failures.append("Hancom corpus smoke did not validate any documents.")
             if not hancom_corpus_summary["available"]:
                 failures.append(f"Hancom corpus smoke is unavailable: {hancom_corpus_summary['errors']!r}.")
             if hancom_corpus_summary["failure_count"] > thresholds["hancom_corpus_failures_max"]:
@@ -404,7 +420,15 @@ def main() -> int:
         default=str(REPO_ROOT / "build" / "release_gate"),
         help="Directory where gate reports are written.",
     )
+    parser.add_argument(
+        "--expected-version",
+        help="Require this package version or release tag (for example v1.1.0b2) before running the gate.",
+    )
     args = parser.parse_args()
+    try:
+        version = read_versions(args.expected_version)
+    except RuntimeError as exc:
+        parser.error(str(exc))
 
     output_root = Path(args.output_dir).expanduser().resolve() / args.profile
     output_root.mkdir(parents=True, exist_ok=True)
@@ -477,7 +501,6 @@ def main() -> int:
 
     packaging_report: dict[str, Any] = {"ok": True, "warnings": [], "artifacts": []}
     try:
-        version = read_versions()
         artifacts = rebuild_dist(temp_root=temp_root)
         packaging_warnings = ensure_required_entries(artifacts, version)
         packaging_report = {

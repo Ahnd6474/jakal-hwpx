@@ -320,15 +320,23 @@ def run_hancom_corpus_smoke(output_root: str | Path, root: str | Path | None = N
 
     entries: list[dict[str, Any]] = []
     if report_path.exists():
-        decoded_report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+        try:
+            decoded_report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"failed to read Hancom corpus smoke report {report_path}: {exc}")
+            decoded_report = None
         if isinstance(decoded_report, list):
             entries = [entry for entry in decoded_report if isinstance(entry, dict)]
+            if len(entries) != len(decoded_report):
+                errors.append("Hancom corpus smoke report contains invalid entries.")
         elif isinstance(decoded_report, dict):
             entries = [decoded_report]
         else:
             errors.append(f"Hancom corpus smoke report has unsupported shape: {type(decoded_report).__name__}")
     else:
         errors.append(f"Hancom corpus smoke did not produce report {report_path}")
+    if not entries:
+        errors.append("Hancom corpus smoke did not validate any documents.")
 
     failure_count = 0
     dialog_count = 0
@@ -338,6 +346,7 @@ def run_hancom_corpus_smoke(output_root: str | Path, root: str | Path | None = N
             errors.append(f"{entry.get('Name')}: {entry.get('Message') or entry.get('Status')}")
         raw_log_path = entry.get("LogPath")
         if not raw_log_path:
+            errors.append(f"missing Hancom run log path: {entry.get('Name')}")
             continue
         log_path = Path(raw_log_path)
         if not log_path.exists():
@@ -347,6 +356,9 @@ def run_hancom_corpus_smoke(output_root: str | Path, root: str | Path | None = N
             log_entries = json.loads(log_path.read_text(encoding="utf-8-sig"))
         except Exception as exc:  # noqa: BLE001
             errors.append(f"failed to read Hancom run log {log_path}: {exc}")
+            continue
+        if not isinstance(log_entries, list) or not log_entries or not all(isinstance(item, dict) for item in log_entries):
+            errors.append(f"Hancom run log must contain a nonempty list of events: {log_path}")
             continue
         dialog_count += sum(1 for log_entry in log_entries if log_entry.get("kind") == "dialog")
 

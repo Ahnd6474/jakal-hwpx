@@ -164,9 +164,11 @@ else {
 $results = New-Object System.Collections.Generic.List[object]
 $files = Get-ChildItem -LiteralPath $resolvedCorpusDir -Filter *.hwpx | Sort-Object Name
 
+$caseIndex = 0
 foreach ($file in $files) {
+    $caseIndex += 1
     $baseName = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
-    $safeName = ($baseName -replace '[^0-9A-Za-z._-]', '_')
+    $safeName = "{0:D3}-{1}" -f $caseIndex, ($baseName -replace '[^0-9A-Za-z._-]', '_')
     $outputDir = Join-Path $resolvedOutputRoot $safeName
     $roundtripPath = Join-Path $outputDir ($safeName + ".roundtrip.hwpx")
     $logPath = Join-Path $outputDir "hancom-dialog-log.json"
@@ -192,7 +194,7 @@ foreach ($file in $files) {
         Name = $file.Name
         InputPath = $file.FullName
         OutputPath = $roundtripPath
-        LogPath = [System.IO.Path]::ChangeExtension($logPath, ".run.json")
+        LogPath = $logPath
         Status = $status
         Message = $message
     }) | Out-Null

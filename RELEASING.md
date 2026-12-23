@@ -45,6 +45,21 @@ This gate is expected to:
 - verify version consistency
 - verify required packaged files
 
+Run the declared Python versions and quality checks as well:
+
+```sh
+tox run --skip-missing-interpreters false -e py311,py312,py313,py314,py315,lint
+```
+
+CI runs Python 3.11–3.15 on Linux and Python 3.11/3.15 on Windows. Missing
+interpreters must fail that validation rather than silently skip an environment.
+The publish workflow checks the release tag against both source version declarations.
+You can perform the same check locally before the full gate:
+
+```sh
+python scripts/check_release.py --profile ci --expected-version v1.1.0b2
+```
+
 ### 3. Full Windows release gate
 
 On the Windows release machine with Hancom installed:
