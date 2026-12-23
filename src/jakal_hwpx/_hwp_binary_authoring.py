@@ -1122,12 +1122,12 @@ class HwpBinaryAuthoringMixin:
             default_row_height=1,
             border_fill_id=table_border_fill_id,
         )
-        table_payload = bytearray(table_payload)
+        mutable_table_payload = bytearray(table_payload)
         row_sizes_offset = 18
         for row_index, row_height in enumerate(normalized_row_heights):
             offset = row_sizes_offset + row_index * 2
-            table_payload[offset : offset + 2] = int(row_height).to_bytes(2, "little", signed=False)
-        records_to_append.append(HwpRecord(tag_id=TAG_TABLE, level=2, size=len(table_payload), header_size=4, offset=-1, payload=bytes(table_payload)))
+            mutable_table_payload[offset : offset + 2] = int(row_height).to_bytes(2, "little", signed=False)
+        records_to_append.append(HwpRecord(tag_id=TAG_TABLE, level=2, size=len(mutable_table_payload), header_size=4, offset=-1, payload=bytes(mutable_table_payload)))
         for cell in cell_specs:
             cell_payload = _build_table_cell_list_header_payload(cell)
             records_to_append.append(

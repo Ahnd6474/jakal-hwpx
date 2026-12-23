@@ -389,9 +389,9 @@ def _apply_hwp_shape_specific_fields(shape, block: Shape) -> None:
             shape.set_geometry(**kwargs)
         return
     if isinstance(shape, HwpArcShapeObject):
-        kwargs = {key: fields[key] for key in ("arc_type", "center", "axis1", "axis2") if key in fields}
-        if kwargs:
-            shape.set_geometry(**kwargs)
+        arc_kwargs = {key: fields[key] for key in ("arc_type", "center", "axis1", "axis2") if key in fields}
+        if arc_kwargs:
+            shape.set_geometry(**arc_kwargs)
         return
     if isinstance(shape, HwpPolygonShapeObject) and isinstance(fields.get("points"), list):
         shape.set_points(fields["points"], trailing_payload=fields.get("trailing_payload") if isinstance(fields.get("trailing_payload"), bytes) else None)
