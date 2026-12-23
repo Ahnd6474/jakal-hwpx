@@ -29,10 +29,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14
+      - name: Set up Python 3.15
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: |
             pyproject.toml
@@ -45,21 +45,34 @@ jobs:
         run: python -m tox run -e lint
 
   tests:
-    name: Tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.11"
             tox-env: py311
-          - python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.12"
             tox-env: py312
-          - python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.13"
             tox-env: py313
-          - python-version: "3.14"
+          - os: ubuntu-latest
+            python-version: "3.14"
             tox-env: py314
+          - os: ubuntu-latest
+            python-version: "3.15"
+            tox-env: py315
+          - os: windows-latest
+            python-version: "3.11"
+            tox-env: py311
+          - os: windows-latest
+            python-version: "3.15"
+            tox-env: py315
 
     steps:
       - name: Check out repository
@@ -80,16 +93,17 @@ jobs:
         run: python -m pip install "tox>=4,<5"
 
       - name: Run portable test suite
+        shell: bash
         run: |
           mkdir -p build/test-results
-          python -m tox run -e "${{ matrix.tox-env }}" -- \
+          python -m tox run --skip-missing-interpreters false -e "${{ matrix.tox-env }}" -- \
             --junitxml="build/test-results/python-${{ matrix.python-version }}.xml"
 
       - name: Upload test report
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: test-report-python-${{ matrix.python-version }}
+          name: test-report-${{ matrix.os }}-python-${{ matrix.python-version }}
           path: build/test-results/*.xml
           if-no-files-found: ignore
           retention-days: 7
@@ -105,10 +119,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.15
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: |
             pyproject.toml

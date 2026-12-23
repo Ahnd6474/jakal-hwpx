@@ -14,7 +14,7 @@ The package exposes a shared document API and format-specific implementations:
 
 ## Installation
 
-Requires Python 3.11 or newer.
+Requires Python 3.11 or newer. Tested on CPython 3.11–3.15.
 
 ```bash
 python -m pip install --upgrade pip
