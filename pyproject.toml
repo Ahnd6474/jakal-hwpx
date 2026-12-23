@@ -11,7 +11,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.11"
 authors = [{ name = "Ahnd6474" }]
-dependencies = ["lxml>=5.0.0,<7", "olefile>=0.47,<1"]
+dependencies = ["lxml>=6.2.1,<7", "olefile>=0.47,<1"]
 keywords = ["hwpx", "hancom", "document", "docx", "word", "xml", "library"]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -44,15 +44,15 @@ hwpx2py = "jakal_hwpx.hwpx2py:main"
 docx = ["python-docx>=1.2,<2"]
 dev = [
   "build>=1.2",
-  "mypy>=1.18,<2",
+  "mypy>=2.5,<3",
   "pytest>=8.0",
   "python-docx>=1.2,<2",
-  "ruff>=0.14,<0.15",
+  "ruff>=0.17.8,<0.18",
   "setuptools>=77",
-  "tox>=4.0",
+  "tox>=4,<5",
   "twine>=5.0",
 ]
-lint = ["mypy>=1.18,<2", "ruff>=0.14,<0.15", "python-docx>=1.2,<2"]
+lint = ["mypy>=2.5,<3", "ruff>=0.17.8,<0.18", "python-docx>=1.2,<2"]
 release = ["build>=1.2", "pytest>=8.0", "python-docx>=1.2,<2", "setuptools>=77", "twine>=5.0"]
 test = ["pytest>=8.0", "python-docx>=1.2,<2"]
 
@@ -74,6 +74,10 @@ testpaths = ["tests"]
 line-length = 120
 target-version = "py311"
 extend-exclude = ["tests/_tmp_pytest"]
+
+[tool.ruff.lint]
+# Keep the established checks explicit as Ruff expands its default rule set.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/conftest.py" = ["E402"]
