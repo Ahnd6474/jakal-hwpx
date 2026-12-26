@@ -11,7 +11,7 @@ from lxml import etree
 NS = "urn:jakal-hwpx:word-editing:1"
 ID = "{" + NS + "}id"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
-TAGS = {"p", "tbl", "drawing", "hyperlink", "oMath", "bookmarkStart", "footnote", "endnote", "hdr", "ftr", "sectPr", "txbxContent", "num", "fldSimple", "fldChar", "sdt"}
+TAGS = {"p", "tbl", "drawing", "wsp", "wgp", "grpSp", "pic", "hyperlink", "oMath", "bookmarkStart", "footnote", "endnote", "hdr", "ftr", "sectPr", "txbxContent", "num", "fldSimple", "fldChar", "sdt"}
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 PARA_ID = "{http://schemas.microsoft.com/office/word/2010/wordml}paraId"
 LEDGER = "/customXml/jakal-word-identities.xml"
@@ -62,7 +62,17 @@ def identify(node):
     return node.get(ID)
 
 
-def stamp(backend):
+def story_roots(backend):
+    """Include generic OPC note parts which python-docx does not type as XML."""
+    for part in backend.part.package.parts:
+        root = getattr(part, "element", None)
+        if root is None and str(part.partname).endswith(("/footnotes.xml", "/endnotes.xml")):
+            root = etree.fromstring(part.blob, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+        if root is not None and etree.QName(root).namespace == W[1:-1] and etree.QName(root).localname in STORIES:
+            yield part, root
+
+
+def stamp(backend, *, include_runs=False):
     from docx.opc.part import Part
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.opc.packuri import PackURI
@@ -74,18 +84,17 @@ def stamp(backend):
             previous = json.loads(root.text or "{}").get("objects", [])
         except (ValueError, TypeError, etree.XMLSyntaxError):
             raise ValueError("Invalid Word object identity ledger.") from None
+    include_runs |= any(item.get("kind") == "r" for item in previous)
+    roots = list(story_roots(backend))
     nodes, used_paragraphs = [], set()
-    for part in backend.part.package.parts:
-        root = getattr(part, "element", None)
-        if root is None or etree.QName(root).namespace != "http://schemas.openxmlformats.org/wordprocessingml/2006/main" or etree.QName(root).localname not in STORIES:
-            continue
+    for part, root in roots:
         for node in root.iter():
             if not isinstance(node.tag, str) or node.tag.endswith("}fldChar") and node.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldCharType") != "begin":
                 continue
             notes = [item for item in [node, *node.iterancestors()] if item.tag in {W + "footnote", W + "endnote"}]
             if any(item.get(W + "type", "normal") != "normal" or int(item.get(W + "id", "0")) <= 0 for item in notes):
                 continue
-            if etree.QName(node).localname in TAGS and not (node.tag == W + "bookmarkStart" and internal_name(node.get(W + "name"))):
+            if etree.QName(node).localname in TAGS | ({"r", "footnoteReference", "endnoteReference"} if include_runs else set()) and not (node.tag == W + "bookmarkStart" and internal_name(node.get(W + "name"))):
                 nodes.append((node, str(part.partname)))
                 if node.tag == W + "p":
                     if not node.get(PARA_ID) or node.get(PARA_ID) in used_paragraphs:
@@ -153,14 +162,19 @@ def stamp(backend):
     def descriptor(node, partname):
         kind = etree.QName(node).localname
         paragraphs = [node.get(ID)] if kind == "p" else [item.get(ID) for item in node.iter(W + "p") if item.get(ID)]
-        if not paragraphs:
-            paragraph = next((p for p in node.iterancestors(W + "p")), None)
-            if paragraph is not None:
-                paragraphs = [paragraph.get(ID)]
+        paragraph = next((p for p in node.iterancestors(W + "p")), None)
+        if paragraph is not None and paragraph.get(ID) not in paragraphs:
+            paragraphs.append(paragraph.get(ID))
         native = node.get(W + "numId") if kind == "num" else node.get(W + "id") if kind in {"footnote", "endnote"} else ""
         if kind == "drawing":
             docpr = next(node.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"), None)
             native = docpr.get("id", "") if docpr is not None else ""
+        if kind in {"wsp", "wgp", "grpSp", "pic"}:
+            properties = next((child for child in node.iter() if etree.QName(child).localname == "cNvPr"), None)
+            native = properties.get("name", "") if properties is not None else ""
+        if kind == "r":
+            native = "|".join(etree.QName(child).localname + ":" + str(child.get(W + "type", ""))
+                              for child in node if child.tag not in {W + "rPr", W + "t", W + "instrText", W + "lastRenderedPageBreak"})
         text = "".join(node.itertext()) + "|" + str(node.get(W + "instr", "")) + "|" + str(node.get(W + "name", ""))
         record = {"kind": kind, "paragraphs": paragraphs, "native": native or "", "signature": sha256(text.encode("utf-8")).hexdigest(), "part": partname}
         link = fields.get(node)
@@ -183,14 +197,17 @@ def stamp(backend):
     for node, record in described:
         if not node.get(ID):
             candidates = [old for old in previous if isinstance(old, dict) and old.get("id") not in seen and
-                          (old.get("kind") == record["kind"] or record.get("family") == "link" and (old.get("family") == "link" or old.get("kind") == "hyperlink"))]
+                          (old.get("kind") == record["kind"] or {old.get("kind"), record["kind"]} <= {"fldSimple", "fldChar"}
+                           or record.get("family") == "link" and (old.get("family") == "link" or old.get("kind") == "hyperlink"))]
             anchors = set(record["paragraphs"])
             if anchors:
                 candidates = [old for old in candidates if anchors.intersection(old.get("paragraphs", []))]
+                if record["kind"] == "r":
+                    candidates = [old for old in candidates if old.get("native", "") == record["native"]]
                 if record.get("family") == "link":
                     candidates = [old for old in candidates if old.get("link_key") == record["link_key"]]
                 exact = [old for old in candidates if old.get("signature") == record["signature"]]
-                if record["kind"] == "drawing" and record["native"]:
+                if record["kind"] in {"drawing", "wsp", "wgp", "grpSp", "pic"} and record["native"]:
                     exact = [old for old in candidates if old.get("native") == record["native"]]
                 if len(exact) == 1:
                     candidates = exact
@@ -222,6 +239,9 @@ def stamp(backend):
         assigned.add(value)
         record["id"] = value
         records.append(record)
+    for part, root in roots:
+        if getattr(part, "element", None) is None:
+            part._blob = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
     root = etree.Element("{" + NS + "}identities", nsmap={"jed": NS})
     root.text = json.dumps({"schema": 1, "objects": sorted(records, key=lambda item: item["id"])}, sort_keys=True, separators=(",", ":"))
     data = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)

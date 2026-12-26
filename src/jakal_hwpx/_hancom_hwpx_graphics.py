@@ -264,7 +264,8 @@ def _extract_hwpx_direct_text(scope: etree._Element) -> str:
                 break
             parent = parent.getparent()
         if not skip:
-            chunks.append(text_node.text or "")
+            from ._hwpx_element_helpers import _text_node_plain_text
+            chunks.append(_text_node_plain_text(text_node))
     return "".join(chunks)
 
 
@@ -521,6 +522,13 @@ def _apply_hwpx_picture_block(picture, block: Picture) -> None:
         picture.set_image_adjustment(**block.image_adjustment)
     if block.crop:
         picture.set_crop(**block.crop)
+    for key, name in (("_native_picture_image_dim", "imgDim"), ("_native_picture_flip", "flip")):
+        values = getattr(block, key, None)
+        if values is not None:
+            node = picture.element.find(qname("hp", name))
+            if node is not None:
+                node.attrib.update(values)
+                picture.section.mark_modified()
     line_style_kwargs = _hwpx_line_style_kwargs(block.line_style)
     if line_style_kwargs:
         picture.set_line_style(**line_style_kwargs)
@@ -531,6 +539,8 @@ def _apply_hwpx_picture_block(picture, block: Picture) -> None:
         has_position_node=block.has_position_node,
         has_out_margin_node=block.has_out_margin_node,
     )
+    from ._hancom_hwpx_groups import apply_geometry
+    apply_geometry(picture, block)
 
 
 def _apply_hwpx_equation_block(equation, block: Equation) -> None:
@@ -806,6 +816,8 @@ def _extract_hwpx_picture(picture) -> Picture:
     image_dimension = picture.element.find(qname("hp", "imgDim"))
     if image_dimension is not None:
         setattr(result, "_native_picture_image_dim", dict(image_dimension.attrib))
+    from ._hancom_hwpx_groups import capture_geometry
+    capture_geometry(result, picture.element)
     return result
 
 
@@ -903,7 +915,7 @@ def _extract_hwpx_shape(shape) -> Shape | Chart:
     size_nodes = shape.element.xpath("./hp:sz", namespaces=NS)
     width = size.get("width", 12000)
     height = size.get("height", 3200)
-    return Shape(
+    result = Shape(
         kind=shape.kind,
         text=_extract_hwpx_shape_direct_text(shape),
         width=width,
@@ -926,8 +938,16 @@ def _extract_hwpx_shape(shape) -> Shape | Chart:
         has_fill_node=bool(shape.element.xpath("./hc:fillBrush", namespaces=NS)),
         has_text_margin_node=bool(shape.element.xpath("./hp:drawText/hp:textMargin", namespaces=NS)),
         nested_blocks=cast(list[object], _extract_hwpx_text_container_blocks(shape.section, shape.element)),
+        group_children=[],
         **_extract_hwpx_graphic_size_fields(shape.element, width=width, height=height),
     )
+    if shape.kind == "container":
+        from ._hancom_hwpx_groups import extract_children
+        extract_children(shape, result)
+    else:
+        from ._hancom_hwpx_groups import capture_geometry
+        capture_geometry(result, shape.element)
+    return result
 
 
 def _extract_hwpx_ole(ole) -> Ole:

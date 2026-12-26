@@ -116,6 +116,9 @@ def _write_grouped_section_to_hwpx(document: HwpxDocument, section_index: int, s
     index = 0
     while index < len(ordered_items):
         block = ordered_items[index]
+        if isinstance(block, HeaderFooter) and (getattr(block, "_hwpx_story_key", None) or hasattr(block, "_hwpx_master_page")):
+            index += 1
+            continue
         next_block = ordered_items[index + 1] if index + 1 < len(ordered_items) else None
         if _is_owned_text_shadow_paragraph(block, next_block):
             index += 1
@@ -132,6 +135,10 @@ def _write_grouped_section_to_hwpx(document: HwpxDocument, section_index: int, s
                 int(source_paragraph_index),
             )
 
+        anchor = getattr(block, "_hwpx_anchor_paragraph", None)
+        if anchor is not None and paragraph_index not in styled_paragraphs:
+            _apply_hwpx_paragraph_style_block(document, section_index, paragraph_index, anchor)
+            styled_paragraphs.add(paragraph_index)
         if isinstance(block, HeaderFooter):
             _append_header_footer_block_to_hwpx(document, section_index, paragraph_index, block)
         elif isinstance(block, Paragraph):
@@ -153,6 +160,10 @@ def _write_grouped_section_to_hwpx(document: HwpxDocument, section_index: int, s
         else:
             _append_non_paragraph_block_to_hwpx(document, section_index, paragraph_index, block)
         index += 1
+    from .addons.docx.stories import append_anchored_stories
+    append_anchored_stories(document, section_index, [story for story in section.header_footer_blocks if getattr(story, "_hwpx_story_key", None)], paragraph_map)
+    from .addons.docx.masters import write as write_masters
+    write_masters(document, section_index, section.header_footer_blocks)
 
 
 def _ensure_hwpx_source_paragraph(
@@ -373,6 +384,8 @@ def _hwpx_field_kwargs(block: Field) -> dict[str, object]:
         details = json.dumps({"kind": block.field_type, "name": block.name, "parameters": block.parameters,
                               "editable": block.editable, "dirty": block.dirty},
                              ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        if len(details) > _WORD_EFFECT_RECORD_LIMIT:
+            raise ValueError("The Word feature definition is too large for a reversible HWPX field fallback.")
         name = _WORD_EFFECT_FIELD_PREFIX + base64.urlsafe_b64encode(zlib.compress(details)).decode("ascii")
         if len(name) - len(_WORD_EFFECT_FIELD_PREFIX) > 131072:
             raise ValueError("The Word feature definition is too large for a reversible HWPX field fallback.")
@@ -394,6 +407,7 @@ def _hwpx_field_kwargs(block: Field) -> dict[str, object]:
 
 
 _WORD_EFFECT_FIELD_PREFIX = "jakal:word-effect:v1:"
+_WORD_EFFECT_RECORD_LIMIT = 64 * 1024 * 1024
 
 
 def _word_effect_from_field_name(name: str | None) -> dict | None:
@@ -410,8 +424,8 @@ def _word_effect_from_field_name(name: str | None) -> dict | None:
         if len(encoded) > 131072:
             return None
         decoder = zlib.decompressobj()
-        data = decoder.decompress(base64.urlsafe_b64decode(encoded), max_length=1048576)
-        if not decoder.eof or decoder.unconsumed_tail:
+        data = decoder.decompress(base64.urlsafe_b64decode(encoded), max_length=_WORD_EFFECT_RECORD_LIMIT + 1)
+        if len(data) > _WORD_EFFECT_RECORD_LIMIT or not decoder.eof or decoder.unconsumed_tail or decoder.unused_data:
             return None
         details = json.loads(data)
         if not isinstance(details, dict) or not isinstance(details.get("kind"), str) or not isinstance(details.get("parameters"), dict):
@@ -516,6 +530,10 @@ def _append_header_footer_block_to_hwpx(
             paragraph_index=paragraph_index,
         )
         _apply_hwpx_nested_text_blocks(document, appended, block, vertical_align="TOP")
+    properties = getattr(block, "_hwpx_story_properties", None)
+    if properties:
+        appended.element.attrib.update(properties["attributes"])
+        appended.element.find("hp:subList", NS).attrib.update(properties["sublist"])
 
 
 _FIRST_PAGE_STORY_MARKER = "jakal:first-page-story:"
@@ -569,6 +587,8 @@ def _apply_hwpx_paragraph_style_block(
     document: HwpxDocument, section_index: int, paragraph_index: int, block: Paragraph,
     *, apply_character_style: bool = True,
 ) -> None:
+    from .addons.docx.stories import register_host
+    register_host(document, document._paragraph_element(section_index, paragraph_index), block)
     attributes = getattr(block, "_hwpx_paragraph_attributes", None)
     if attributes:
         document._paragraph_element(section_index, paragraph_index).attrib.update(attributes)
@@ -579,7 +599,7 @@ def _apply_hwpx_paragraph_style_block(
         return
     paragraph = document._paragraph_element(section_index, paragraph_index)
     protected = [(run, run.get("charPrIDRef")) for run in paragraph.findall(qname("hp", "run"))
-                 if run.xpath(".//hp:fieldBegin/hp:parameters/*[@name='JakalFieldKind' and text()='JAKAL_WORD_FEATURE']", namespaces=NS)]
+                 if run.xpath(".//hp:fieldBegin/hp:parameters/*[@name='JakalFieldKind' and text()='JAKAL_WORD_FEATURE'] | ./hp:secPr | ./hp:ctrl/hp:colPr | ./hp:ctrl/hp:pageHiding", namespaces=NS)]
     empty = getattr(block, "_hwpx_empty_runs", getattr(block, "_word_extra", {}).get("native_empty_runs"))
     if empty is not None:
         if not hasattr(document, "_hwpx_empty_runs"):

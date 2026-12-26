@@ -66,6 +66,10 @@ def children(block: Any):
             yield values
     if getattr(block, "nested_blocks", None):
         yield block.nested_blocks
+    if getattr(block, "group_children", None):
+        yield block.group_children
+    if getattr(block, "_caption_blocks", None):
+        yield block._caption_blocks
 
 
 def carrier_model(document: Any) -> Any:
@@ -187,6 +191,9 @@ def restore_carriers(document: Any) -> None:
                             if getattr(block, key, None) is not None:
                                 setattr(paragraph, attribute, getattr(block, key))
                         setattr(paragraph, "_word_extra", record["properties"])
+                        attributes = getattr(block, "_word_native_paragraph_attributes", None)
+                        if attributes is not None:
+                            setattr(paragraph, "_hwpx_paragraph_attributes", attributes)
                         for key in ("source_paragraph_index", "source_order", "nested_paragraph_index", "nested_source_order"):
                             if hasattr(block, key):
                                 setattr(paragraph, key, getattr(block, key))
@@ -225,7 +232,9 @@ def normalize_carrier_fonts(document):
     """Empty technical field runs must not enlarge a paragraph's line box."""
     from ...namespaces import NS
     from ..._hancom_hwpx_write import _word_effect_from_field_name
-    for section in document.sections:
+    roots = [*document.sections, *(document.get_part(path) for path in document.list_part_paths()
+        if path.startswith("Contents/masterpage") and path.endswith(".xml"))]
+    for section in roots:
         for begin in section.root_element.xpath(".//hp:fieldBegin", namespaces=NS):
             record = _word_effect_from_field_name(begin.get("name"))
             if not record or record.get("kind") != FEATURE:
@@ -374,11 +383,20 @@ def capture_resources(word: Any) -> dict:
     """Keep rendering compatibility, themes, table styles, and SDT bindings."""
     import base64
     from docx.oxml.ns import qn
+    from .native_properties import find_part
+    native_part = find_part(word)
+    excluded = {native_part}
+    if native_part is not None:
+        from .identity import _ledger
+        # This derived index is rebuilt from the real objects on native export.
+        # Hundreds of random run UUIDs otherwise overflow a single HWPX field.
+        excluded.add(_ledger(word))
+        excluded.update(rel.target_part for part in list(excluded) if part is not None
+                        for rel in part.rels.values() if not rel.is_external)
 
     custom = {}
     for part in word.part.package.parts:
-        from .native_properties import PART as native_properties_part
-        if str(part.partname) == native_properties_part:
+        if part in excluded:
             continue  # Already restored to native properties; do not nest a second copy in HWPX fields.
         if str(part.partname).startswith("/customXml/"):
             custom[str(part.partname)] = {
@@ -430,7 +448,7 @@ def capture_resources(word: Any) -> dict:
             "compatibility": xml(word.settings.element.find(qn("w:compat"))),
             "custom_links": [{"type": rel.reltype, "target": str(rel.target_part.partname)}
                              for rel in word.part.rels.values() if not rel.is_external and rel.reltype.endswith("/customXml")
-                             and str(rel.target_part.partname) != native_properties_part]}
+                             and rel.target_part not in excluded]}
 
 
 def restore_resources(word: Any, resources: dict) -> None:

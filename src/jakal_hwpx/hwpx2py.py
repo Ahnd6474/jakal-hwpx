@@ -148,6 +148,7 @@ def _emit_source_paragraph_index(lines: list[str], block: object, *, target: str
         _line(lines, f"{target}.source_order = {_py(order)}", indent=1)
     if getattr(block, "source_text_owned_by_container", False):
         _line(lines, f"{target}.source_text_owned_by_container = True", indent=1)
+    _emit_caption_blocks(lines, block, target=target)
 
 
 def _emit_nested_block_position(lines: list[str], block: object, *, target: str = "nested") -> None:
@@ -159,20 +160,29 @@ def _emit_nested_block_position(lines: list[str], block: object, *, target: str 
         _line(lines, f"{target}.nested_source_order = {_py(source_order)}", indent=1)
 
 
-def _emit_nested_blocks(lines: list[str], block: object, *, target: str = "block") -> None:
+def _emit_caption_blocks(lines: list[str], block: object, *, target: str) -> None:
+    if not getattr(block, "_caption_blocks", None):
+        return
+    _assign_if_value(lines, target, "_hwpx_caption_properties", getattr(block, "_hwpx_caption_properties", None))
+    _emit_nested_blocks(lines, block, target=target, attribute="_caption_blocks")
+
+
+def _emit_nested_blocks(
+    lines: list[str], block: object, *, target: str = "block", attribute: str = "nested_blocks"
+) -> None:
     nested_blocks = [
         nested
-        for nested in getattr(block, "nested_blocks", [])
+        for nested in getattr(block, attribute, [])
         if isinstance(nested, (Paragraph, Bookmark, Hyperlink, Field, AutoNumber, Shape, Table, Picture, Equation, Note, Ole, Chart, Form, Memo))
     ]
     if not nested_blocks:
         return
-    _line(lines, f"{target}.nested_blocks = []", indent=1)
+    _line(lines, f"{target}.{attribute} = []", indent=1)
     for nested in nested_blocks:
-        _emit_nested_block(lines, nested, owner=target)
+        _emit_nested_block(lines, nested, owner=target, attribute=attribute)
 
 
-def _emit_nested_block(lines: list[str], block: object, *, owner: str) -> None:
+def _emit_nested_block(lines: list[str], block: object, *, owner: str, attribute: str = "nested_blocks") -> None:
     if isinstance(block, Paragraph):
         kwargs = _kwargs(
             [
@@ -222,12 +232,14 @@ def _emit_nested_block(lines: list[str], block: object, *, owner: str) -> None:
         _line(lines, f"{variable} = {type(block).__name__}({kwargs})", indent=1)
         _emit_nested_block_position(lines, block, target=variable)
         _emit_nested_blocks(lines, block, target=variable)
-        _line(lines, f"{owner}.nested_blocks.append({variable})", indent=1)
+        _emit_caption_blocks(lines, block, target=variable)
+        _line(lines, f"{owner}.{attribute}.append({variable})", indent=1)
         return
     else:
         return
     _emit_nested_block_position(lines, block)
-    _line(lines, f"{owner}.nested_blocks.append(nested)", indent=1)
+    _emit_caption_blocks(lines, block, target="nested")
+    _line(lines, f"{owner}.{attribute}.append(nested)", indent=1)
 
 
 def _emit_metadata(lines: list[str], document: HancomDocument) -> None:

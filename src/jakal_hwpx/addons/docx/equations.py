@@ -28,6 +28,43 @@ def _children(node):
     return [child for child in node if not etree.QName(child).localname.endswith("Pr")]
 
 
+def expression_semantics(node):
+    """Formula structure/operands independent of Word's run splitting/defaults."""
+    def canonical(item):
+        name = etree.QName(item).localname
+        if name == "r":
+            style = item.find("./" + _tag("rPr") + "/" + _tag("sty"))
+            font = style.get(_tag("val"), "i") if style is not None else "i"
+            text = "".join(item.itertext(_tag("t"))).replace("'", "′")
+            # ASCII spaces delimit math tokens; explicit HWP spacing uses
+            # U+2005/U+00A0. Quoted literal text remains significant.
+            text = "".join(part if index % 2 else part.replace(" ", "")
+                           for index, part in enumerate(re.split(r'("[^"]*")', text)))
+            return ["r", font, text] if text else None
+        if name.endswith("Pr"):
+            values = []
+            for child in item:
+                tag = etree.QName(child).localname
+                if tag not in SEMANTIC_PROPERTIES.get(name, set()):
+                    continue
+                value = child.get(_tag("val"))
+                if tag == "type" and value == "bar" or tag in {"subHide", "supHide"} and value in {"0", "false", "off"}:
+                    continue
+                values.append([tag, value, [canonical(n) for n in child]])
+            return [name, sorted(values)] if values else None
+        values = []
+        for child in item:
+            value = canonical(child)
+            if value is None:
+                continue
+            if value[0] == "r" and values and values[-1][:2] == value[:2]:
+                values[-1][2] += value[2]
+            else:
+                values.append(value)
+        return [name, values]
+    return canonical(node)
+
+
 def _shape(node):
     return [node.tag, *[tag for child in _children(node) for tag in _shape(child)]]
 
@@ -592,6 +629,19 @@ def hwp_to_omml(script: str) -> etree._Element:
         before_space = cursor
         whitespace()
         font_break = any(token.strip().lower() in FONTS for token in tokens[before_space:cursor])
+        prefix = []
+        if not grouped and cursor < len(tokens) and tokens[cursor].strip() in {"^", "_"} and len(value) == 1 and value[0].tag == _tag("r"):
+            # Literal runs may contain a whole expression (x=t or a+b).
+            # An unbraced script belongs to its final atom, not that run.
+            text = value[0].find(_tag("t"))
+            literal = text.text or "" if text is not None else ""
+            last = re.search(r"(?:\d+(?:\.\d+)?|[^\s\d])$", literal)
+            if last is not None and last.start() and literal not in FUNCTIONS:
+                from copy import deepcopy
+                leading = deepcopy(value[0])
+                leading.find(_tag("t")).text = literal[:last.start()]
+                text.text = literal[last.start():]
+                prefix.append(leading)
         while cursor < len(tokens) and tokens[cursor].strip() in {"^", "_"}:
             token = tokens[cursor].strip()
             cursor += 1
@@ -621,7 +671,7 @@ def hwp_to_omml(script: str) -> etree._Element:
             denominator = atom()
             node = fraction(value, denominator, "bar" if operator == "over" else "noBar")
             value = [delimiter("(", ")", [node]) if operator == "choose" else node]
-        return value
+        return prefix + value
 
     def expression(stops=None) -> list[etree._Element]:
         result: list[etree._Element] = []

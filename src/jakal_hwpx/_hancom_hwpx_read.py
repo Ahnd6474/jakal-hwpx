@@ -13,7 +13,6 @@ from ._hancom_models import (
     AutoNumber,
     Bookmark,
     Chart,
-    Equation,
     Field,
     Form,
     HancomBlock,
@@ -22,8 +21,8 @@ from ._hancom_models import (
     Hyperlink,
     Memo,
     Paragraph,
-    Picture,
     Shape,
+    Table,
 )
 from ._hancom_styles import _coerce_bool
 from ._hwpx_element_helpers import _text_node_plain_text
@@ -38,11 +37,19 @@ def _extract_hwpx_section(section) -> HancomSection:
     blocks: list[HancomBlock] = []
     section_settings = _extract_section_settings(section)
     header_footer_blocks = _extract_header_footer_blocks(section)
+    from .addons.docx.masters import extract as extract_masters
+    header_footer_blocks.extend(extract_masters(section))
     paragraphs = section.readonly_root_element.xpath("./hp:p", namespaces=NS)
     for paragraph_index, paragraph in enumerate(paragraphs):
         paragraph_blocks = _extract_hwpx_paragraph_blocks(section, paragraph, paragraph_index)
-        if not paragraph_blocks and not _hwpx_paragraph_has_header_footer(paragraph):
-            paragraph_blocks.append(_mark_hwpx_source_paragraph(_build_hwpx_paragraph_block(paragraph, ""), paragraph_index))
+        if not paragraph_blocks:
+            anchor = _mark_hwpx_source_paragraph(_build_hwpx_paragraph_block(paragraph, ""), paragraph_index)
+            if _hwpx_paragraph_has_header_footer(paragraph):
+                for story in header_footer_blocks:
+                    if getattr(story, "source_paragraph_index", None) == paragraph_index:
+                        setattr(story, "_hwpx_anchor_paragraph", anchor)
+            else:
+                paragraph_blocks.append(anchor)
         blocks.extend(paragraph_blocks)
     _restore_first_page_stories(blocks, header_footer_blocks)
     return HancomSection(settings=section_settings, header_footer_blocks=header_footer_blocks, blocks=blocks)
@@ -138,6 +145,7 @@ def _extract_hwpx_nested_paragraph_blocks(section, paragraph: etree._Element, pa
                     continue
                 extracted_blocks = extracted if isinstance(extracted, list) else [extracted]
                 for block in extracted_blocks:
+                    setattr(block, "_hwpx_char_pr_id", run.get("charPrIDRef"))
                     blocks.append(
                         _mark_hwpx_nested_paragraph(
                             block,
@@ -149,7 +157,7 @@ def _extract_hwpx_nested_paragraph_blocks(section, paragraph: etree._Element, pa
                     skipped_field_id = node.get("id") or node.get("fieldid")
     if not blocks:
         blocks.append(_mark_hwpx_nested_paragraph(_build_hwpx_paragraph_block(paragraph, ""), paragraph_index))
-    elif isinstance(blocks[0], (Picture, Equation, Hyperlink)):
+    elif not isinstance(blocks[0], (Paragraph, Table)) and not (isinstance(blocks[0], Field) and blocks[0].field_type == "JAKAL_WORD_FEATURE"):
         blocks.insert(0, _mark_hwpx_nested_paragraph(_build_hwpx_paragraph_block(paragraph, ""), paragraph_index, order=-1))
     return _sort_hwpx_nested_blocks_by_source_order(blocks)
 
@@ -171,6 +179,8 @@ def _extract_missing_hwpx_descendant_blocks(
     memo_blocks: list[Memo] = []
     memo_carriers: list[Memo] = []
     for node in paragraph.xpath(expression, namespaces=NS):
+        if any(etree.QName(ancestor).localname == "caption" for ancestor in node.iterancestors()):
+            continue
         if _hwpx_node_is_inside_table_cell(node):
             continue  # Cell sublists own their controls; do not lift them into the body.
         if _hwpx_node_is_inside_text_container(node) and etree.QName(node).localname in _HWPX_NESTED_INLINE_BLOCK_NAMES:
@@ -345,6 +355,8 @@ def _extract_hwpx_run_node(section, node: etree._Element) -> HancomBlock | list[
             paragraphs = node.xpath("ancestor::hp:p[1]", namespaces=NS)
             if paragraphs:
                 paragraph = paragraphs[0]
+                setattr(result, "_word_native_paragraph_attributes", {key: paragraph.get(key, "0")
+                    for key in ("pageBreak", "columnBreak", "merged")})
                 setattr(result, "_word_native_para_pr_id", paragraph.get("paraPrIDRef"))
                 setattr(result, "_word_native_style_id", paragraph.get("styleIDRef"))
                 text_characters = paragraph.xpath("./hp:run[hp:t/text()]/@charPrIDRef", namespaces=NS)
@@ -355,6 +367,7 @@ def _extract_hwpx_run_node(section, node: etree._Element) -> HancomBlock | list[
         return _extract_hwpx_form(_build_form_wrapper(section, node))
     if local_name in {"autoNum", "newNum"}:
         number = _extract_auto_number(_build_auto_number_wrapper(section, node))
+        setattr(number, "_hwpx_number_formats", [etree.tostring(item) for item in node.findall("hp:autoNumFormat", NS)])
         runs = node.xpath("ancestor::hp:run[1]", namespaces=NS)
         if runs:
             setattr(number, "_docx_char_pr_id", runs[0].get("charPrIDRef"))
@@ -372,9 +385,11 @@ def _extract_hwpx_run_node(section, node: etree._Element) -> HancomBlock | list[
             setattr(table, "_hwpx_paragraph_attributes", {key: paragraphs[0].get(key, "0") for key in ("pageBreak", "columnBreak")})
             run = node.getparent()
             setattr(table, "_hwpx_anchor_paragraph", _build_hwpx_paragraph_block(paragraphs[0], "", char_pr_id=run.get("charPrIDRef")))
-        return table
+        from .addons.docx.captions import extract
+        return extract(section, node, table)
     if local_name == "pic":
-        return _extract_hwpx_picture(_build_picture_wrapper(section, node))
+        from .addons.docx.captions import extract
+        return extract(section, node, _extract_hwpx_picture(_build_picture_wrapper(section, node)))
     if local_name in {"footNote", "endNote"}:
         return _extract_hwpx_note(_build_note_wrapper(section, node))
     if local_name == "hiddenComment":
@@ -386,7 +401,8 @@ def _extract_hwpx_run_node(section, node: etree._Element) -> HancomBlock | list[
             return None
         return _extract_hwpx_chart(_build_chart_wrapper(section, node))
     if local_name in {"rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "textart", "container"}:
-        return _extract_hwpx_shape(_build_shape_wrapper(section, node))
+        from .addons.docx.captions import extract
+        return extract(section, node, _extract_hwpx_shape(_build_shape_wrapper(section, node)))
     if local_name == "ole":
         if node.xpath("ancestor::hp:default[parent::hp:switch[hp:case/hp:chart]]", namespaces=NS):
             return None
@@ -436,6 +452,19 @@ def _build_hwpx_paragraph_block(paragraph, text: str, *, char_pr_id: str | None 
         char_pr_id=char_pr_id or _extract_hwpx_paragraph_char_pr_id(paragraph),
     )
     setattr(result, "_hwpx_paragraph_attributes", {key: paragraph.get(key, "0") for key in ("pageBreak", "columnBreak", "merged")})
+    from .addons.docx.stories import story_key
+    hosts = [story_key(node) for node in paragraph.xpath("./hp:run/hp:ctrl/hp:header | ./hp:run/hp:ctrl/hp:footer", namespaces=NS)]
+    if hosts:
+        setattr(result, "_hwpx_story_hosts", hosts)
+    columns = [etree.tostring(node, encoding="unicode") for node in paragraph.xpath("./hp:run/hp:ctrl/hp:colPr", namespaces=NS)]
+    if columns:
+        setattr(result, "_hwpx_column_definitions", columns)
+        setattr(result, "_hwpx_column_characters", [node.getparent().getparent().get("charPrIDRef", "0")
+            for node in paragraph.xpath("./hp:run/hp:ctrl/hp:colPr", namespaces=NS)])
+    page_controls = [{"attributes": dict(node.attrib), "character": node.getparent().getparent().get("charPrIDRef", "0")}
+        for node in paragraph.xpath("./hp:run/hp:ctrl/hp:pageHiding", namespaces=NS)]
+    if page_controls:
+        setattr(result, "_hwpx_page_controls", page_controls)
     from ._hancom_text_layout import capture_empty_runs
     empty = capture_empty_runs(paragraph)
     if empty is not None:
@@ -483,6 +512,7 @@ def _extract_field(field) -> Field | Form | Memo:
         if "JakalFieldKind" in parameters else parameters,
         editable=field.element.get("editable") == "1",
         dirty=field.element.get("dirty") == "1",
+        native_field_type=field.field_type if "JakalFieldKind" not in parameters else None,
     )
 
 
@@ -624,6 +654,7 @@ def _extract_auto_number(auto_number) -> AutoNumber:
 
 def _extract_header_footer_blocks(section) -> list[HeaderFooter]:
     from ._hancom_hwpx_graphics import _extract_hwpx_direct_text
+    from .addons.docx.stories import story_key
 
     section_index = section.section_index()
     blocks: list[HeaderFooter] = []
@@ -641,6 +672,10 @@ def _extract_header_footer_blocks(section) -> list[HeaderFooter]:
                 order=source_order,
             )
         )
+        setattr(blocks[-1], "_hwpx_story_key", story_key(header.element))
+        setattr(blocks[-1], "_hwpx_story_properties", {"attributes": dict(header.element.attrib),
+            "character": header.element.getparent().getparent().get("charPrIDRef"),
+            "sublist": dict(header.element.find("hp:subList", NS).attrib)})
     for footer in section.document.footers(section_index=section_index):
         paragraph_index, source_order = _source_paragraph_position_for_element(section, footer.element)
         blocks.append(
@@ -655,6 +690,10 @@ def _extract_header_footer_blocks(section) -> list[HeaderFooter]:
                 order=source_order,
             )
         )
+        setattr(blocks[-1], "_hwpx_story_key", story_key(footer.element))
+        setattr(blocks[-1], "_hwpx_story_properties", {"attributes": dict(footer.element.attrib),
+            "character": footer.element.getparent().getparent().get("charPrIDRef"),
+            "sublist": dict(footer.element.find("hp:subList", NS).attrib)})
     return blocks
 
 

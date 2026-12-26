@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 def populate_from_docx(target: HancomDocument, path: Path) -> None:
+    from lxml import etree
     from .dependencies import document_factory
 
     Document = document_factory()
@@ -47,6 +48,17 @@ def populate_from_docx(target: HancomDocument, path: Path) -> None:
     # Work on a projection. Accepting visible revisions/content controls must
     # never change the Word backend or the untouched source package.
     source = Document(BytesIO(path.read_bytes()))
+    source_paths = {projected: raw.getroottree().getelementpath(raw)
+                    for projected, raw in zip(source.element.iter(), original.element.iter())}
+    from .native_properties import find_part
+    if find_part(source) is not None:
+        from .identity import stamp, story_roots
+        from .textboxes import select_alternatives
+        for part, root in story_roots(source):
+            select_alternatives(root)
+            if getattr(part, "element", None) is None:
+                part._blob = etree.tostring(root, encoding="utf-8", xml_declaration=True)
+        stamp(source, include_runs=True)
     from docx.table import Table as DocxTable
 
     reader = _DocxReader(target)
@@ -63,8 +75,7 @@ def populate_from_docx(target: HancomDocument, path: Path) -> None:
     if reader.native.records:
         target._word_resources["native_hwpx_origin"] = True
     target._word_feature_model = True
-    reader.source_paths = {projected: raw.getroottree().getelementpath(raw)
-                           for projected, raw in zip(source.element.iter(), original.element.iter())}
+    reader.source_paths = source_paths
     # numbering.xml is optional. python-docx's accessor tries to create it
     # through an unimplemented factory when a valid, list-free file omits it.
     reader.numbering_root = next((rel.target_part.element for rel in source.part.rels.values()
@@ -123,12 +134,15 @@ def populate_from_docx(target: HancomDocument, path: Path) -> None:
             if isinstance(item, DocxTable):
                 block = reader.table(item)
                 _mark_source(block, paragraph_index * 100000, 0)
-                reader.native.table(item._tbl, block)
                 setattr(block, "_docx_source_path", reader.source_paths.get(item._tbl))
                 if reader.controls.get(item._tbl):
                     setattr(block, "_word_extra", {**getattr(block, "_word_extra", {}), "controls": reader.controls[item._tbl]})
                 section.blocks.append(block)
             else:
+                if (reader.native.get(item._p, "page_break") is not None
+                        or reader.native.get(item._p, "table_separator") is not None
+                        or reader.native.get(item._p, "section_separator") is not None):
+                    continue
                 # A bare section-break carrier is structural, not an extra blank
                 # body paragraph. This matches Word's native import into Hancom.
                 if item._p.xpath("./w:pPr/w:sectPr") and not item._p.xpath("./*[not(self::w:pPr)]"):
@@ -381,6 +395,12 @@ class _DocxReader:
         math_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
         for node in _paragraph_nodes(source._p):
             tag = etree.QName(node)
+            if node.tag == qn("w:r") and self.native.get(node, "math_separator") is not None:
+                continue
+            number = self.native.number(node, source._p)
+            if number is not None:
+                append(number)
+                continue
             if tag.namespace == word_ns and tag.localname == "bookmarkStart":
                 name = node.get("{" + word_ns + "}name", "")
                 from .identity import internal_name
@@ -396,6 +416,19 @@ class _DocxReader:
                 from .equations import omml_to_hwp
 
                 unsupported = None
+                inner = node.find("{" + math_ns + "}oMath") if tag.localname == "oMathPara" else node
+                trailing_breaks: list[Any] = []
+                # Word moves a following body break into the final math run
+                # when promoting inline math to display math on SaveAs.
+                if inner is not None:
+                    while len(inner) and inner[-1].tag == "{" + math_ns + "}r":
+                        last = inner[-1]
+                        meaningful = [child for child in last if child.tag not in {qn("w:rPr"), "{" + math_ns + "}rPr"}]
+                        if not meaningful or not all(child.tag in {qn("w:br"), qn("w:cr")} and child.get(qn("w:type"), "textWrapping") == "textWrapping" for child in meaningful):
+                            break
+                        properties = last.find(qn("w:rPr"))
+                        trailing_breaks[:0] = [deepcopy(properties) for _ in meaningful]
+                        inner.remove(last)
                 try:
                     script = omml_to_hwp(node)
                 except ValueError as error:
@@ -406,7 +439,6 @@ class _DocxReader:
                     equation = Equation(script=script)
                     from .identity import ID
                     from .equations import capture_properties
-                    inner = node.find("{" + math_ns + "}oMath") if tag.localname == "oMathPara" else node
                     setattr(equation, "_word_extra", {"identity": inner.get(ID) if inner is not None else None,
                                                      "math": capture_properties(node), "display": tag.localname == "oMathPara"})
                     if unsupported:
@@ -414,6 +446,12 @@ class _DocxReader:
                     if inner is not None:
                         self.native.equation(inner, equation)
                     append(equation)
+                for properties in trailing_breaks:
+                    from docx.oxml import OxmlElement
+                    run = OxmlElement("w:r")
+                    if properties is not None:
+                        run.append(properties)
+                    add_text("\n", self.character_style(source, DocxRun(run, source)))
                 continue
             if tag.namespace != word_ns or tag.localname not in {"r", "hyperlink"}:
                 continue
@@ -457,9 +495,14 @@ class _DocxReader:
                         add_text("\n", char_id)
                 elif name in {"drawing", "pict"}:
                     from .textboxes import read_textbox
+                    from .groups import read_group
 
-                    textbox = read_textbox(content, source, self)
+                    original_drawing = deepcopy(content)
+                    textbox = read_group(content, source, self)
+                    if textbox is None:
+                        textbox = read_textbox(content, source, self)
                     if textbox is not None:
+                        self.native.shape(original_drawing, textbox)
                         append(textbox)
                         continue
                     if name == "pict":
@@ -472,6 +515,7 @@ class _DocxReader:
                     if note is not None:
                         note.reference_run_properties = self.reference_run_properties(source, item)
                         setattr(note, "_docx_char_pr_id", char_id)
+                        self.native.note(content, note)
                         append(note)
         if not blocks:
             from docx.oxml import OxmlElement
@@ -503,6 +547,7 @@ class _DocxReader:
                 self.warn("This Word list number format retains its displayed label; no equivalent native Hancom counter is available.")
         for order, block in enumerate(blocks):
             _mark_source(block, index * 100000 + segments.get(id(block), 0), order)
+            setattr(block, "_word_segment", segments.get(id(block), 0))
             setattr(block, "_docx_source_path", self.source_paths.get(source._p))
             if isinstance(block, Paragraph):
                 from .features import xml
@@ -532,7 +577,7 @@ class _DocxReader:
         self.native.paragraph(source._p, blocks)
         return blocks
 
-    def field(self, node: Any, source: Any) -> Field | AutoNumber:
+    def field(self, node: Any, source: Any) -> Field | AutoNumber | Hyperlink:
         from docx.oxml.ns import qn
         from docx.text.run import Run
 
@@ -547,6 +592,15 @@ class _DocxReader:
                           + " retains its visible content and field structure; HWPX does not recalculate this outer field.")
             return Field("JAKAL_WORD_FIELD_BOUNDARY", "", parameters={"Record": data})
         cached = "".join(Run(child, source).text for child in node if child.tag == qn("w:r"))
+        if command == "HYPERLINK":
+            from .editing_navigation import link_instruction
+            target = link_instruction(instruction)
+            if target is not None:
+                result_link = Hyperlink(target[0], display_text=cached)
+                styled = [Paragraph(Run(child, source).text, char_pr_id=self.character_style(source, Run(child, source)))
+                          for child in node if child.tag == qn("w:r")]
+                setattr(result_link, "_docx_hyperlink_runs", (cached, styled))
+                return result_link
         if command == "JAKAL_BOOKMARK":
             result = Field("BOOKMARK", cached, name=instruction.split(maxsplit=1)[1], parameters={"Prop": 2})
             styled = [Paragraph(Run(child, source).text, char_pr_id=self.character_style(source, Run(child, source)))
@@ -572,6 +626,7 @@ class _DocxReader:
         styled = [Paragraph(Run(child, source).text, char_pr_id=self.character_style(source, Run(child, source)))
                   for child in node if child.tag == qn("w:r")]
         setattr(result, "_docx_hyperlink_runs", (cached, styled))
+        self.native.field(node, result)
         from .native_effects import native_field
 
         if native_field(instruction) is None:
@@ -819,8 +874,8 @@ class _DocxReader:
             if value is not None:
                 setattr(style, key, "1" if value else "0")
         wrapping = explicit_switch("wordWrap")
-        if wrapping is not None:
-            style.break_setting["breakLatinWord"] = "BREAK_WORD" if wrapping else "KEEP_WORD"
+        # Word omits the enabled value on SaveAs; absence is its on default.
+        style.break_setting["breakLatinWord"] = "KEEP_WORD" if wrapping is False else "BREAK_WORD"
         setattr(style, "_word_extra", {"layout_switches": {
             "autoSpaceDE": style.auto_spacing.get("eAsianEng", "0"), "autoSpaceDN": style.auto_spacing.get("eAsianNum", "0"),
             "wordWrap": "1" if style.break_setting.get("breakLatinWord") == "BREAK_WORD" else "0",
@@ -939,7 +994,7 @@ class _DocxReader:
 
     def character_style(self, paragraph: Any, run: Any) -> str | None:
         from docx.oxml.ns import qn
-        native = self.native.character(run._r)
+        native = self.native.character(run._r, paragraph._p)
         if native is not None:
             return native
 
@@ -1035,6 +1090,8 @@ class _DocxReader:
         result = read_picture(drawing, self.source_path)
         if result is None:
             self.warn("DOCX import does not preserve charts, SmartArt, or other non-picture drawings.")
+        else:
+            self.native.picture(drawing._drawing, result)
         return result
 
     def table(self, source: Any) -> Table:

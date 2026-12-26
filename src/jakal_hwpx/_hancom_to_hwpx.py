@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from lxml import etree
+
 from ._hancom_models import HancomBlock, HancomSection
 from .namespaces import NS
 
@@ -164,6 +166,11 @@ def _write_section_to_hwpx(document: HwpxDocument, section_index: int, section: 
                 appended.element.find("./hp:autoNumFormat", NS).set("type", getattr(block, "_docx_number_format", "DIGIT"))
                 if hasattr(block, "_docx_superscript"):
                     appended.element.find("./hp:autoNumFormat", NS).set("supscript", "1" if block._docx_superscript else "0")
+                if hasattr(block, "_hwpx_number_formats"):
+                    for node in appended.element.findall("hp:autoNumFormat", NS):
+                        appended.element.remove(node)
+                    for raw in block._hwpx_number_formats:
+                        appended.element.append(etree.fromstring(raw))
         elif isinstance(block, Note):
             appended = document.append_note(
                 "" if _has_nested_blocks(block) else block.text,
@@ -206,6 +213,8 @@ def _write_section_to_hwpx(document: HwpxDocument, section_index: int, section: 
             )
             _apply_hwpx_shape_block(appended, block)
             _apply_hwpx_nested_text_blocks(document, appended, block)
+            from ._hancom_hwpx_groups import append_children
+            append_children(document, appended, block)
         elif isinstance(block, Chart):
             appended = document.append_chart(
                 block.title,
@@ -345,6 +354,11 @@ def _append_non_paragraph_block_to_hwpx(
             appended.element.find("./hp:autoNumFormat", NS).set("type", getattr(block, "_docx_number_format", "DIGIT"))
             if hasattr(block, "_docx_superscript"):
                 appended.element.find("./hp:autoNumFormat", NS).set("supscript", "1" if block._docx_superscript else "0")
+            if hasattr(block, "_hwpx_number_formats"):
+                for node in appended.element.findall("hp:autoNumFormat", NS):
+                    appended.element.remove(node)
+                for raw in block._hwpx_number_formats:
+                    appended.element.append(etree.fromstring(raw))
     elif isinstance(block, Note):
         appended = document.append_note(
             "" if _has_nested_blocks(block) else block.text,
@@ -387,6 +401,8 @@ def _append_non_paragraph_block_to_hwpx(
         )
         _apply_hwpx_shape_block(appended, block)
         _apply_hwpx_nested_text_blocks(document, appended, block)
+        from ._hancom_hwpx_groups import append_children
+        append_children(document, appended, block)
     elif isinstance(block, Chart):
         appended = document.append_chart(
             block.title,
@@ -426,6 +442,10 @@ def _append_non_paragraph_block_to_hwpx(
             paragraph_index=paragraph_index,
         )
         _apply_hwpx_ole_block(appended, block)
+
+    if isinstance(block, (Table, Picture, Shape)):
+        from .addons.docx.captions import write_hwpx
+        write_hwpx(document, appended, block)
 
 _write_section_to_hwpx.__module__ = "jakal_hwpx.hancom_document"
 _append_non_paragraph_block_to_hwpx.__module__ = "jakal_hwpx.hancom_document"

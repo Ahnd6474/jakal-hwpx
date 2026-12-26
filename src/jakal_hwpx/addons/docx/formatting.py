@@ -115,7 +115,13 @@ def table_properties(table: Any, row: int, col: int, styles: list[Any]) -> dict[
                     for node in override:
                         merge(node)
     merge(table._tbl.tblPr)
-    merge(table.cell(row, col)._tc.tcPr)
+    # Table.cell flattens all rows assuming a rectangular grid. Word SaveAs
+    # can omit leading/trailing cells using gridBefore/gridAfter, so that
+    # lookup can select a different row or run past the end of the table.
+    source_row = table.rows[row]
+    index = col - source_row.grid_cols_before
+    if 0 <= index < len(source_row.cells):
+        merge(source_row.cells[index]._tc.tcPr)
     return result
 
 

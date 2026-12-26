@@ -402,7 +402,8 @@ def test_hwpx2py_semantic_mode_preserves_source_paragraph_grouping(tmp_path: Pat
     assert len(recreated.hyperlinks()) == 1
 
 
-def test_hwpx2py_semantic_mode_preserves_table_caption_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["semantic", "authoring", "macro"])
+def test_hwpx2py_preserves_table_caption_text_and_ownership(tmp_path: Path, mode: str) -> None:
     source_doc = HwpxDocument.blank()
     source_doc.set_paragraph_text(0, 0, "")
     table = source_doc.append_table(1, 1, cell_texts=[["CELL"]], paragraph_index=0)
@@ -413,13 +414,15 @@ def test_hwpx2py_semantic_mode_preserves_table_caption_text(tmp_path: Path) -> N
     run = etree.SubElement(paragraph, f"{{{NS['hp']}}}run", charPrIDRef="0")
     text = etree.SubElement(run, f"{{{NS['hp']}}}t")
     text.text = "Table . caption"
+    paragraph = etree.SubElement(sub_list, qname("hp", "p"), id="2", paraPrIDRef="0", styleIDRef="0")
+    _append_text_run(paragraph, "Second caption paragraph")
     in_margin = table.element.xpath("./hp:inMargin[1]", namespaces=NS)[0]
     in_margin.addprevious(caption)
     table.section.mark_modified()
 
     source_path = tmp_path / "source.hwpx"
     source_doc.save(source_path)
-    script_path = write_hwpx_script(source_path, tmp_path / "recreate.py")
+    script_path = write_hwpx_script(source_path, tmp_path / "recreate.py", mode=mode)
 
     output_path = tmp_path / "recreated.hwpx"
     subprocess.run(
@@ -433,6 +436,12 @@ def test_hwpx2py_semantic_mode_preserves_table_caption_text(tmp_path: Path) -> N
     recreated = HwpxDocument.open(output_path)
 
     assert recreated.sections[0].text_fragments() == source.sections[0].text_fragments()
+    recreated_captions = recreated.sections[0].root_element.xpath(".//hp:tbl/hp:caption", namespaces=NS)
+    assert len(recreated_captions) == 1
+    assert dict(recreated_captions[0].attrib) == dict(caption.attrib)
+    assert recreated_captions[0].xpath("./hp:subList/hp:p//hp:t/text()", namespaces=NS) == [
+        "Table . caption", "Second caption paragraph"
+    ]
 
 
 def test_hwpx2py_semantic_mode_keeps_textart_text_out_of_body_text(tmp_path: Path) -> None:

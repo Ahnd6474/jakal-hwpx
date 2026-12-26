@@ -134,7 +134,7 @@ def _extract_section_settings(section) -> SectionSettings:
     }
     memo_shape_id = settings.memo_shape_id if settings.memo_shape_id in memo_shape_ids else None
     page_numbers, page_number_positions = _extract_page_numbers_with_positions(section)
-    return SectionSettings(
+    result = SectionSettings(
         page_width=settings.page_width,
         page_height=settings.page_height,
         landscape=settings.landscape,
@@ -151,6 +151,16 @@ def _extract_section_settings(section) -> SectionSettings:
         memo_shape_id=memo_shape_id,
         columns=_extract_columns(section),
     )
+    setattr(result, "_hwpx_column_definition_present", bool(section.root_element.xpath("./hp:p[1]//hp:colPr", namespaces=NS)))
+    setattr(result, "_hwpx_section_attributes", dict(settings.element.attrib))
+    setattr(result, "_hwpx_section_run_character", settings.element.getparent().get("charPrIDRef"))
+    setattr(result, "_hwpx_column_transitions", [(index, etree.tostring(node, encoding="unicode"))
+        for index, paragraph in enumerate(section.readonly_root_element.findall("hp:p", NS))
+        for node in paragraph.xpath("./hp:run/hp:ctrl/hp:colPr", namespaces=NS)])
+    setattr(result, "_hwpx_page_controls", [(index, dict(node.attrib))
+        for index, paragraph in enumerate(section.readonly_root_element.findall("hp:p", NS))
+        for node in paragraph.xpath("./hp:run/hp:ctrl/hp:pageHiding", namespaces=NS)])
+    return result
 
 
 def _extract_columns(section) -> dict[str, Any]:
@@ -158,6 +168,10 @@ def _extract_columns(section) -> dict[str, Any]:
     if not nodes:
         return {}
     node = nodes[0]
+    return _column_properties(node)
+
+
+def _column_properties(node) -> dict[str, Any]:
     sizes = node.findall(qname("hp", "colSz"))
     return {"count": int(node.get("colCount", "1")), "gap": int(node.get("sameGap", "0")),
             "equal": node.get("sameSz", "1") == "1", "separator": node.find(qname("hp", "colLine")) is not None,
@@ -173,10 +187,20 @@ def _apply_section_settings(
     apply_page_numbers: bool = True,
 ) -> None:
     target = document.section_settings(section_index)
+    character = getattr(settings, "_hwpx_section_run_character", None)
+    if character is not None:
+        target.element.getparent().set("charPrIDRef", character)
+    attributes = getattr(settings, "_hwpx_section_attributes", None)
+    if attributes is not None:
+        target.element.attrib.clear()
+        target.element.attrib.update(attributes)
+        document.sections[section_index].mark_modified()
     # Hancom needs a column definition alongside section properties; otherwise
-    # it can reset the first section's custom page setup to A4 on open.
+    # it can reset the first section's custom page setup to A4 on open. Native
+    # inputs without that definition retain its absence and implicit app defaults;
+    # inserting it on a round trip would change their effective margins.
     section = document.sections[section_index]
-    if not section.root_element.xpath("./hp:p[1]//hp:colPr", namespaces=NS):
+    if (getattr(settings, "_hwpx_column_definition_present", True) or settings.columns) and not section.root_element.xpath("./hp:p[1]//hp:colPr", namespaces=NS):
         column_control = etree.Element(qname("hp", "ctrl"))
         column_properties = etree.SubElement(column_control, qname("hp", "colPr"))
         for name, value in {

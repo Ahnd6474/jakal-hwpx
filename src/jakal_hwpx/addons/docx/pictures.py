@@ -219,9 +219,17 @@ def _position(drawing: Any, block: Any) -> None:
     container.insert(0, simple)
     for index, direction, key in ((1, "H", "horz"), (2, "V", "vert")):
         pos = OxmlElement("wp:position" + direction)
-        pos.set("relativeFrom", {"PAPER": "page", "PAGE": "margin", "COLUMN": "column", "PARA": "paragraph", "LINE": "line"}.get(block.layout.get(key + "RelTo", "PAGE"), "margin"))
+        relative = {"PAPER": "page", "PAGE": "margin"}
+        relative.update({"COLUMN": "column", "PARA": "column", "LINE": "character"} if direction == "H"
+                        else {"COLUMN": "paragraph", "PARA": "paragraph", "LINE": "line"})
+        pos.set("relativeFrom", relative.get(block.layout.get(key + "RelTo", "PAGE"), "margin"))
         alignment = block.layout.get(key + "Align", "LEFT" if direction == "H" else "TOP")
         offset = int(block.layout.get(key + "Offset", "0"))
+        # Some HWPX producers serialize signed HWPUNIT offsets as uint32.
+        # Multiplying that representation produces an invalid Word int32 EMU
+        # offset (e.g. 4294967282 is -14, not a five-billion-unit position).
+        if 0x80000000 <= offset <= 0xFFFFFFFF:
+            offset -= 0x100000000
         value = OxmlElement("wp:align" if alignment not in {"LEFT", "TOP"} and not offset else "wp:posOffset")
         value.text = alignment.lower() if value.tag == qn("wp:align") else str(offset * 127)
         pos.append(value)

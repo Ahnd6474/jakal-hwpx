@@ -74,7 +74,11 @@ def paragraph_nodes(paragraph: Any) -> Iterator[Any]:
         for control in controls:
             kind = control.get(qn("w:fldCharType"))
             if kind == "begin":
-                stack.append((OxmlElement("w:fldSimple"), [], [], False))
+                field = OxmlElement("w:fldSimple")
+                field.attrib.update({key: value for key, value in control.attrib.items() if key != qn("w:fldCharType")})
+                from .identity import ID, assign
+                assign(field, control.get(ID))
+                stack.append((field, [], [], False))
             elif kind == "separate" and stack:
                 field, command, children, _ = stack[-1]
                 stack[-1] = field, command, children, True

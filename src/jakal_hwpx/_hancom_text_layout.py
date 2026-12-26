@@ -34,8 +34,6 @@ def glyph_runs(paragraph):
             if run.xpath("./hp:ctrl/hp:fieldEnd[@beginIDRef=$id]", namespaces=NS, id=hidden):
                 hidden = None
             continue
-        if any(child.tag != qname("hp", "t") for child in run):
-            return None
         output.append(run)
     return output if hidden is None else None
 
@@ -48,7 +46,7 @@ def capture_empty_runs(paragraph):
     empty = []
     for run in runs:
         value = "".join(_text_node_plain_text(node) for node in run.findall(qname("hp", "t"))).replace("\r", "")
-        if not value:
+        if not value and all(child.tag == qname("hp", "t") for child in run):
             empty.append({"offset": len(text), "character": run.get("charPrIDRef", "0"),
                           "text_node": bool(run.findall(qname("hp", "t")))})
         text += value
@@ -63,7 +61,7 @@ def restore_empty_runs(paragraph, record):
     if text_hash("".join(values)) != record["text_hash"]:
         return
     for run, value in zip(runs, values):
-        if not value:
+        if not value and all(child.tag == qname("hp", "t") for child in run):
             paragraph.remove(run)
     inserted: dict[int, etree._Element] = {}
     for item in record["runs"]:
@@ -84,6 +82,8 @@ def restore_empty_runs(paragraph, record):
                     if offset == position:
                         candidate.addprevious(run)
                     else:
+                        if any(child.tag != qname("hp", "t") for child in candidate):
+                            return  # Never duplicate an inline object when splitting text.
                         split = offset - position
                         after = deepcopy(candidate)
                         for target, text in ((candidate, value[:split]), (after, value[split:])):

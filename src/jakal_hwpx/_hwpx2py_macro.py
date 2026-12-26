@@ -44,6 +44,9 @@ def _macro_expr_for_block(
     asset_counter: list[int],
 ) -> str | None:
     _bind_shared_helpers()
+    if getattr(block, "_caption_blocks", None):
+        # Owned caption paragraphs need the authoring emitter's position records.
+        return None
     section_kw = None
     if isinstance(block, Paragraph):
         attrs = _macro_attrs(

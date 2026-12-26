@@ -14,6 +14,7 @@ NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
       "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
       "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
       "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+      "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
       "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
       "v": "urn:schemas-microsoft-com:vml"}
 
@@ -29,6 +30,8 @@ def select_alternatives(root: Any) -> None:
                          if find(branch, ".//wps:txbx/w:txbxContent")), None)
         if selected is None:
             selected = next((branch for branch in alternate if find(branch, ".//v:textbox/w:txbxContent")), None)
+        if selected is None:
+            selected = next((branch for branch in alternate if find(branch, ".//wps:wsp")), None)
         if selected is not None:
             for child in list(selected):
                 alternate.addprevious(child)
@@ -46,11 +49,11 @@ def read_textbox(node: Any, source: Any, reader: Any) -> Shape | None:
     from docx.blkcntnr import BlockItemContainer
 
     contents = find(node, ".//wps:txbx/w:txbxContent | .//v:textbox/w:txbxContent")
-    if not contents:
+    if not contents and not find(node, ".//wps:wsp"):
         return None
-    if len(contents) != 1:
+    if len(contents) > 1:
         raise ValueError("A grouped Word drawing contains multiple text boxes; individual mapping is required.")
-    content = contents[0]
+    content = contents[0] if contents else OxmlElement("w:txbxContent")
     template = deepcopy(node)
     for box in find(template, ".//w:txbxContent"):
         for child in list(box):
@@ -88,6 +91,9 @@ def read_textbox(node: Any, source: Any, reader: Any) -> Shape | None:
     properties = find(node, ".//wps:spPr")
     if properties:
         properties = properties[0]
+        preset = find(properties, "./a:prstGeom/@prst")
+        if preset and preset[0] in {"line", "ellipse"}:
+            shape.kind = preset[0]
         shape.has_fill_node = not bool(find(properties, "./a:noFill"))
         fill = find(properties, "./a:solidFill/a:srgbClr/@val")
         if fill:
@@ -137,6 +143,9 @@ def append_textbox(writer: Any, paragraph: Any, block: Shape) -> None:
 
     extra = getattr(block, "_word_extra")["textbox"]
     template = parse(extra["template"])
+    if not find(template, ".//w:txbxContent"):
+        append_native_shape(writer, paragraph, block)
+        return
     content = find(template, ".//w:txbxContent")[0]
     for child in list(content):
         content.remove(child)
@@ -145,12 +154,14 @@ def append_textbox(writer: Any, paragraph: Any, block: Shape) -> None:
     if block.nested_blocks:
         writer.blocks(container, block.nested_blocks, nested=True)
     else:
-        container.add_paragraph(block.text)
+        _plain_shape_text(writer, container, block.text)
     content.extend(list(body))
     if not len(content) or content[-1].tag != "{" + NS["w"] + "}p":
         content.append(OxmlElement("w:p"))
     for properties in find(template, ".//wp:docPr"):
         properties.set("id", str(paragraph.part.next_id))
+        for textbox in find(template, ".//wps:txbx"):
+            textbox.set("id", properties.get("id"))
     baseline = extra["geometry"]
     for name, key in (("width", "cx"), ("height", "cy")):
         if getattr(block, name) != baseline.get(name):
@@ -166,3 +177,67 @@ def append_textbox(writer: Any, paragraph: Any, block: Shape) -> None:
             if block.text_margins.get(edge) != baseline["text_margins"].get(edge):
                 properties.set(key, str(block.text_margins.get(edge, 0) * 127))
     paragraph.add_run()._r.append(template)
+    writer.native.shape(template, block)
+
+
+def append_native_shape(writer: Any, paragraph: Any, block: Shape) -> None:
+    """Project simple native shapes as editable DrawingML, retaining no old text."""
+    from docx.oxml import OxmlElement
+    from docx.blkcntnr import BlockItemContainer
+    from .pictures import _position
+
+    def child(parent, prefix, tag, **attrs):
+        node = etree.SubElement(parent, "{" + NS[prefix] + "}" + tag)
+        node.attrib.update({key: str(value) for key, value in attrs.items()})
+        return node
+
+    drawing = OxmlElement("w:drawing")
+    inline = child(drawing, "wp", "inline")
+    child(inline, "wp", "extent", cx=block.width * 127, cy=block.height * 127)
+    drawing_id = paragraph.part.next_id
+    child(inline, "wp", "docPr", id=drawing_id, name="Native " + block.kind,
+          descr=block.shape_comment or "")
+    graphic = child(inline, "a", "graphic")
+    data = child(graphic, "a", "graphicData", uri=NS["wps"])
+    shape = child(data, "wps", "wsp")
+    child(shape, "wps", "cNvSpPr", **({"txBox": "1"} if block.text or block.nested_blocks else {}))
+    properties = child(shape, "wps", "spPr")
+    transform = child(properties, "a", "xfrm", rot=round(float(block.rotation.get("angle", 0)) * 60000))
+    child(transform, "a", "off", x=0, y=0)
+    child(transform, "a", "ext", cx=block.width * 127, cy=block.height * 127)
+    geometry_node = child(properties, "a", "prstGeom", prst={"line": "line", "ellipse": "ellipse"}.get(block.kind, "rect"))
+    child(geometry_node, "a", "avLst")
+    if block.has_fill_node and block.kind != "line":
+        child(child(properties, "a", "solidFill"), "a", "srgbClr", val=block.fill_color.lstrip("#"))
+    else:
+        child(properties, "a", "noFill")
+    line = child(properties, "a", "ln", w=block.line_width * 127)
+    if block.has_line_node:
+        child(child(line, "a", "solidFill"), "a", "srgbClr", val=block.line_color.lstrip("#"))
+    else:
+        child(line, "a", "noFill")
+    content = child(child(shape, "wps", "txbx", id=drawing_id), "w", "txbxContent")
+    body = OxmlElement("w:hdr")
+    container = BlockItemContainer(body, paragraph)
+    if block.nested_blocks:
+        writer.blocks(container, block.nested_blocks, nested=True)
+    else:
+        _plain_shape_text(writer, container, block.text)
+    content.extend(list(body))
+    body_pr = child(shape, "wps", "bodyPr", anchor="ctr")
+    for edge, key in (("left", "lIns"), ("right", "rIns"), ("top", "tIns"), ("bottom", "bIns")):
+        body_pr.set(key, str(block.text_margins.get(edge, 0) * 127))
+    if block.kind == "textart":
+        child(child(body_pr, "a", "prstTxWarp", prst="textPlain"), "a", "avLst")
+    child(body_pr, "a", "noAutofit")
+    _position(drawing, block)
+    paragraph.add_run()._r.append(drawing)
+    writer.native.shape(drawing, block)
+
+
+def _plain_shape_text(writer, container, text):
+    from ..._hancom_models import Paragraph
+    paragraph = container.add_paragraph()
+    style = Paragraph("", style_id="0", para_pr_id="0", char_pr_id="0")
+    writer.paragraph_style(paragraph, style)
+    writer.character_style(paragraph.add_run(text), style)

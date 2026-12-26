@@ -177,6 +177,7 @@ def read_table(reader: Any, source: Any) -> Table:
 
 def write_table(writer: Any, container: Any, block: Table) -> None:
     """Write a shared table model into a python-docx container."""
+    from docx.oxml.ns import qn
     from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 
     from .features import parse, set_property, wrap_controls
@@ -202,6 +203,17 @@ def write_table(writer: Any, container: Any, block: Table) -> None:
         table = container.add_table(rows=block.rows, cols=block.cols)
     else:
         table = container.add_table(rows=block.rows, cols=block.cols, width=_length(sum(widths or [36000])))
+    if writer.native.enabled and table._tbl.getprevious() is not None and table._tbl.getprevious().tag == qn("w:tbl"):
+        # Word joins adjacent tables, rewriting their grids and losing the
+        # boundary between independent HWPX table hosts. A tiny empty carrier
+        # separates them and is removed again only while it remains empty.
+        from docx.oxml import OxmlElement
+        separator = OxmlElement("w:p")
+        properties = _element(separator, "pPr")
+        _element(properties, "spacing", before="0", after="0", line="1", lineRule="exact")
+        _element(_element(properties, "rPr"), "sz", val="2")
+        table._tbl.addprevious(separator)
+        writer.native.add(separator, "table_separator", {})
     if native.get("tblPr"):
         for node in parse(native["tblPr"]):
             set_property(table._tbl.tblPr, node)
@@ -333,4 +345,55 @@ def write_table(writer: Any, container: Any, block: Table) -> None:
         controls = native.get("row_controls", [])
         if row < len(controls):
             wrap_controls(item._tr, controls[row], level="row")
+    if writer.native.enabled:
+        # Native HWPX cells have explicit geometry. Word's content autofit
+        # otherwise recalculates column widths during open, before SaveAs.
+        table.autofit = False
+        positions = normalize_native_grid(table)
+        if positions:
+            setattr(block, "_native_word_cell_positions", positions)
     writer.native.table(table._tbl, block)
+
+
+def normalize_native_grid(table):
+    """Use the real cell widths as Word's shared grid before its first save.
+
+    HWPX permits unequal cell widths independently of logical column indices.
+    Word rebuilds an inconsistent grid, which otherwise defeats geometry guards.
+    The position map remaps current cell content back to the native logical grid.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    rows, boundaries = [], {0}
+    for row in table.rows:
+        cells, offset = [], 0
+        for tc in row._tr.tc_lst:
+            width = tc.tcPr.tcW if tc.tcPr is not None else None
+            if width is None or width.type != "dxa" or not width.w or width.w < 0:
+                return {}
+            cells.append((tc, offset, offset + width.w, tc.grid_offset))
+            boundaries.update((offset, offset + width.w))
+            offset += width.w
+        rows.append(cells)
+    ordered = sorted(boundaries)
+    positions = {value: index for index, value in enumerate(ordered)}
+    if len(ordered) - 1 > 63:
+        # Word's maximum grid width. Preserve the existing grid rather than
+        # creating a package which the native app cannot open.
+        return {}
+    grid = table._tbl.tblGrid
+    for child in list(grid):
+        grid.remove(child)
+    for left, right in zip(ordered, ordered[1:]):
+        child = OxmlElement("w:gridCol")
+        child.set(qn("w:w"), str(right - left))
+        grid.append(child)
+    mapping = {}
+    for row_index, cells in enumerate(rows):
+        for tc, start, end, column in cells:
+            tc.grid_span = positions[end] - positions[start]
+            mapping[row_index, positions[start]] = (row_index, column)
+        if cells and cells[-1][2] != ordered[-1]:
+            from .writer import _element
+            _element(table.rows[row_index]._tr.get_or_add_trPr(), "gridAfter", val=len(ordered) - 1 - positions[cells[-1][2]])
+    return mapping

@@ -127,6 +127,8 @@ def _has_word_feature_carriers(sections) -> bool:
                 return True
             if scan(getattr(block, "nested_blocks", [])):
                 return True
+            if scan(getattr(block, "group_children", [])) or scan(getattr(block, "_caption_blocks", [])):
+                return True
             if isinstance(block, Table) and any(scan(values) for baseline, values in getattr(block, "_docx_cell_content", {}).values()):
                 return True
         return False

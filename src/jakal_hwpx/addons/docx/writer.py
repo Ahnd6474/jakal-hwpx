@@ -25,6 +25,10 @@ def build_docx(document: Document) -> bytes:
 
     restore_resources(word, getattr(document, "_word_resources", {}))
     writer = _Writer(document, word)
+    if writer.native.enabled:
+        # Native image bytes are document content. Word otherwise recompresses
+        # large images during SaveAs, including pictures inside groups.
+        _element(word.settings.element, "doNotAutoCompressPictures")
     for name, value in (
         ("title", document.metadata.title), ("subject", document.metadata.subject),
         ("author", document.metadata.creator), ("comments", document.metadata.description),
@@ -69,21 +73,59 @@ def build_docx(document: Document) -> bytes:
                 word.core_properties._element.remove(node)
     if any(story.apply_page_type in {"ODD", "EVEN"} for section in document.sections for story in section.header_footer_blocks):
         word.settings.odd_and_even_pages_header_footer = True
-    for index, source in enumerate(document.sections):
+    from .stories import project_sections
+    projected_sections = project_sections(document.sections, writer.native.enabled)
+    for index, source in enumerate(projected_sections):
         section = word.sections[0] if index == 0 else word.add_section()
+        if index and writer.native.enabled:
+            carrier = word.element.body[-2]
+            writer.native.add(carrier, "section_separator", {})
         writer.section_settings(section, source.settings)
+        transition = getattr(source, "_native_story_transition", None)
+        if transition and transition["segment"]:
+            from docx.enum.section import WD_SECTION_START
+            section.start_type = WD_SECTION_START.CONTINUOUS
         writer.stories(section, source)
-        writer.blocks(word, source.blocks)
-        if not source.blocks:
-            word.add_paragraph()
+        blocks = list(source.blocks)
+        occupied = {getattr(block, "source_paragraph_index", None) for block in blocks}
+        for story in getattr(source, "_native_own_stories", source.header_footer_blocks):
+            anchor = getattr(story, "_hwpx_anchor_paragraph", None)
+            if anchor is not None and getattr(anchor, "source_paragraph_index", None) not in occupied:
+                blocks.append(anchor)
+                occupied.add(getattr(anchor, "source_paragraph_index", None))
+        if len(blocks) != len(source.blocks):
+            blocks.sort(key=lambda block: getattr(block, "source_paragraph_index", 10**9))
+        writer.blocks(word, blocks)
+        if not blocks:
+            empty = word.add_paragraph()
+            if transition:
+                writer.native.add(empty._p, "section_separator", {})
     if not document.sections:
         word.add_paragraph()
-    for section, source in zip(word.sections, document.sections):
+    if writer.native.enabled and len(word.element.body) > 1 and word.element.body[-2].tag == qn("w:tbl"):
+        # Word inserts an untracked final paragraph when a document ends in a
+        # table. Supply our own structural carrier so it cannot become an
+        # extra native line/page after SaveAs.
+        trailing = word.add_paragraph()
+        _element(trailing._p.get_or_add_pPr(), "spacing", before="0", after="0", line="1", lineRule="exact")
+        writer.native.add(trailing._p, "table_separator", {})
+    for section, source in zip(word.sections, projected_sections):
         writer.native.section(section._sectPr, source.settings, section=section, source=source)
     stream = BytesIO()
     clean_control_markers(word)
     synchronize_bindings(word)
     writer.restore_paragraph_anchors()
+    if writer.native.enabled:
+        from .identity import story_roots
+        from .textboxes import NS
+        drawing_id = textbox_id = 0
+        for _, root in story_roots(word):
+            for node in root.iter("{" + NS["wp"] + "}docPr"):
+                drawing_id += 1
+                node.set("id", str(drawing_id))
+            for node in root.iter("{" + NS["wps"] + "}txbx"):
+                textbox_id += 1
+                node.set("id", str(textbox_id))
     writer.native.save(word)
     word.save(stream)
     return stream.getvalue()
@@ -128,14 +170,22 @@ class _Writer:
         from docx.enum.style import WD_STYLE_TYPE
 
         self.word_styles = {}
+        self.native_run_styles: dict[str | None, Any] = {}
         preferred = {style.name or "Imported " + str(style.style_id): style for style in source.style_definitions}
         native_character_styles = {record["name"] for record in getattr(source, "_word_resources", {}).get("paragraph_styles", []) if "rPr" in record}
         for style in source.style_definitions:
             kind = WD_STYLE_TYPE.CHARACTER if style.style_type == "CHAR" else WD_STYLE_TYPE.PARAGRAPH
             name = style.name or "Imported " + str(style.style_id)
+            if self.native.enabled and name not in word.styles and ("," in name or not name.isascii()):
+                # Word interprets commas as aliases and can rename localized
+                # built-in names (e.g. Korean Body Text) on SaveAs. Keep a
+                # distinct projection name; the native catalog keeps its name.
+                name = ("HWPX " + str(style.style_id) + " " + name.replace(",", "，"))[:250]
             target = word.styles[name] if name in word.styles else word.styles.add_style(name, kind)
             if target.type == kind:
                 self.word_styles[style.style_id] = target
+        self.native.style_names = [target.name for target in self.word_styles.values()
+                                   if target.type == WD_STYLE_TYPE.PARAGRAPH]
         for style in source.style_definitions:
             # HWPX keeps its template Normal style before the imported Word
             # Normal. Both resolve to one Word name: only the imported (last)
@@ -253,9 +303,26 @@ class _Writer:
                 or source.settings.visibility.get("hideFirstHeader") == "1" or source.settings.visibility.get("hideFirstFooter") == "1"):
             section.different_first_page_header_footer = True
             for kind in ("header", "footer"):
-                if source.settings.visibility.get("hideFirst" + kind.capitalize()) != "1":
+                if (source.settings.visibility.get("hideFirst" + kind.capitalize()) != "1"
+                        and not any(block.kind == kind and block.apply_page_type == "FIRST" for block in source.header_footer_blocks)):
                     ordinary = getattr(section, kind)
                     self.share_story(section, kind, "first", ordinary)
+        transition = getattr(source, "_native_story_transition", None)
+        if transition and transition["segment"]:
+            # Inherited stories must share the actual previous Word part. An
+            # edit on any page then updates the one current native definition.
+            own = getattr(source, "_native_own_stories", [])
+            for kind in ("header", "footer"):
+                for prefix, types in (("", {"BOTH", "ODD"}), ("even_page_", {"BOTH", "EVEN"}), ("first_page_", {"FIRST"})):
+                    if not any(block.kind == kind and block.apply_page_type in types for block in own):
+                        from docx.oxml.ns import qn
+                        variant = "even" if prefix == "even_page_" else "first" if prefix == "first_page_" else "default"
+                        for reference in list(section._sectPr):
+                            if reference.tag == qn("w:" + kind + "Reference") and reference.get(qn("w:type")) == variant:
+                                rid = reference.get(qn("r:id"))
+                                section._sectPr.remove(reference)
+                                if rid in self.word.part.rels and rid not in self.word.element.xpath(".//@r:id"):
+                                    self.word.part.drop_rel(rid)
 
     def share_story(self, section, kind, variant, ordinary):
         """Reuse one OPC story instead of duplicating its UUIDs/bookmark names."""
@@ -446,6 +513,16 @@ class _Writer:
                 run.font.subscript = True
         if style.font_ratios.get("latin") and changed("font_ratios"):
             _element(run._r.get_or_add_rPr(), "w", val=style.font_ratios["latin"])
+        if self.native.enabled and style.native_hwpx_xml is not None and next(run._r.iterancestors(qn("w:p")), None) is not None:
+            from docx.enum.style import WD_STYLE_TYPE
+            if style.style_id not in self.native_run_styles:
+                name = "HWPX character " + str(style.style_id)
+                self.native_run_styles[style.style_id] = (self.word.styles[name] if name in self.word.styles
+                                                        else self.word.styles.add_style(name, WD_STYLE_TYPE.CHARACTER))
+            # Distinct native formats can project to the same rounded Word
+            # formatting. A real character style keeps Word from merging away
+            # their boundary, while all visible formatting remains editable.
+            run.style = self.native_run_styles[style.style_id]
         self.native.character(run._r, style)
 
     def blocks(self, container: Any, blocks: list[Any], *, first: Any = None, nested: bool = False) -> None:
@@ -469,6 +546,15 @@ class _Writer:
                 carrier._p.getparent().replace(carrier._p, parse(preceding["paragraph"]))
             if isinstance(block, Table):
                 attributes = getattr(block, "_hwpx_paragraph_attributes", {})
+                anchor = getattr(block, "_hwpx_anchor_paragraph", None)
+                native_style = self.paragraphs.get(anchor.para_pr_id) if anchor is not None else None
+                group_attribute = "nested_paragraph_index" if nested else "source_paragraph_index"
+                separate_host = position > 0 and getattr(blocks[position - 1], group_attribute, None) != getattr(block, group_attribute, None)
+                if self.native.enabled and separate_host and native_style is not None and native_style.break_setting.get("pageBreakBefore") in {"1", "true"} and attributes.get("pageBreak") != "1":
+                    from docx.enum.text import WD_BREAK
+                    carrier = container.add_paragraph()
+                    carrier.add_run().add_break(WD_BREAK.PAGE)
+                    self.native.add(carrier._p, "page_break", {})
                 for key, kind in (("pageBreak", "PAGE"), ("columnBreak", "COLUMN")):
                     if attributes.get(key) == "1" and not (restore_break and key == break_key):
                         from docx.enum.text import WD_BREAK
@@ -477,6 +563,8 @@ class _Writer:
                 if first is not None and not first.text:
                     first._p.getparent().remove(first._p)
                 self.table(container, block)
+                from .captions import write_word
+                write_word(self, container, block)
                 wrap_controls(container.tables[-1]._tbl, getattr(block, "_word_extra", {}).get("controls", []), level="block")
                 first = container.paragraphs[-1] if hasattr(container, "_tc") and not container.paragraphs[-1].text else None
                 paragraph, group = None, object()
@@ -521,6 +609,10 @@ class _Writer:
                 for node in list(paragraph._p):
                     if node not in before:
                         wrap_controls(node, getattr(block, "_word_extra", {}).get("controls", []), level="inline")
+            if getattr(block, "_caption_blocks", None):
+                from .captions import write_word
+                write_word(self, container, block)
+                paragraph, group = None, object()
 
     def inline(self, paragraph: Any, block: Any) -> None:
         from docx.oxml.ns import qn
@@ -539,6 +631,7 @@ class _Writer:
             from .pictures import append_picture
 
             append_picture(paragraph, block)
+            self.native.picture(paragraph._p.xpath(".//w:drawing")[-1], block)
         elif isinstance(block, Hyperlink):
             from docx.text.run import Run
 
@@ -567,7 +660,7 @@ class _Writer:
                 self.bookmark_id += 1
                 _element(paragraph._p, "bookmarkStart", id=self.bookmark_id, name=block.name or "")
                 rich = getattr(block, "_docx_hyperlink_runs", None)
-                segments = rich[1] if rich and rich[0] == block.display_text else [Paragraph(block.display_text or "")]
+                segments = rich[1] if rich and rich[0] == block.display_text else [Paragraph(block.display_text or "", char_pr_id=getattr(block, "_hwpx_char_pr_id", None))]
                 for segment in segments:
                     self.character_style(paragraph.add_run(segment.text), segment)
                 _element(paragraph._p, "bookmarkEnd", id=self.bookmark_id)
@@ -592,16 +685,24 @@ class _Writer:
                 from docx.text.run import Run
 
                 rich = getattr(block, "_docx_hyperlink_runs", None)
-                segments = rich[1] if rich and rich[0] == block.display_text else [Paragraph(block.display_text or "")]
+                segments = rich[1] if rich and rich[0] == block.display_text else [Paragraph(block.display_text or "", char_pr_id=getattr(block, "_hwpx_char_pr_id", None))]
                 for segment in segments:
                     run = Run(_element(field, "r"), paragraph)
                     run.text = segment.text
                     self.character_style(run, segment)
+                self.native.field(field, block)
             else:
                 paragraph.add_run(block.display_text or "")
                 self.warn("Unknown field retains its displayed text; no equivalent Word instruction is available.")
         elif isinstance(block, AutoNumber):
-            if block.kind == "autoNum" and block.number_type in {"PAGE", "TOTAL_PAGE"}:
+            sequence_name = "Figure" if block.number_type in {"FIGURE", "PICTURE"} else block.number_type.title()
+            if block.kind == "newNum" and self.native.enabled:
+                # Word preserves its hidden SEQ reset fields through SaveAs;
+                # empty runs are removed. The native counter type remains in
+                # the property record rather than becoming a displayed digit.
+                field = _element(paragraph._p, "fldSimple", instr="SEQ " + sequence_name + " \\r " + str(block.number) + " \\h", fldLock="true", dirty="false")
+                self.native.number(field, block)
+            elif block.kind == "autoNum" and block.number_type in {"PAGE", "TOTAL_PAGE"}:
                 instruction = getattr(block, "_word_extra", {}).get("instruction", "PAGE" if block.number_type == "PAGE" else "NUMPAGES")
                 field = _element(paragraph._p, "fldSimple", instr=instruction, dirty="false")
                 field.attrib.update(getattr(block, "_word_extra", {}).get("attributes", {}))
@@ -610,6 +711,10 @@ class _Writer:
                 run = Run(_element(field, "r"), paragraph)
                 run.text = str(block.number)
                 self.character_style(run, Paragraph("", char_pr_id=getattr(block, "_docx_char_pr_id", None)))
+            elif block.kind == "autoNum" and block.number_type in {"FIGURE", "PICTURE", "TABLE", "EQUATION"}:
+                field = _element(paragraph._p, "fldSimple", instr="SEQ " + sequence_name + " \\r " + str(block.number), dirty="false")
+                _element(_element(field, "r"), "t").text = str(block.number)
+                self.native.number(field, block)
             else:
                 paragraph.add_run(str(block.number))
                 self.warn("This automatic number has no equivalent Word field and retains its displayed number.")
@@ -625,6 +730,17 @@ class _Writer:
                 container = OxmlElement("m:oMathPara")
                 container.append(math)
             restore_properties(container, extra.get("math"))
+            if self.native.enabled and len(paragraph._p) and paragraph._p[-1].tag in {qn("m:oMath"), qn("m:oMathPara")}:
+                from docx.enum.style import WD_STYLE_TYPE
+                from docx.shared import Pt
+                name = "HWPX math boundary"
+                if name not in self.word.styles:
+                    self.word.styles.add_style(name, WD_STYLE_TYPE.CHARACTER)
+                boundary = paragraph.add_run("\u2060")
+                boundary.style = name
+                boundary.font.hidden = True
+                boundary.font.size = Pt(1)
+                self.native.add(boundary._r, "math_separator", {})
             paragraph._p.append(container)
             assign(math, extra.get("identity"))
             self.native.equation(math, block)
@@ -634,6 +750,13 @@ class _Writer:
             from .textboxes import append_textbox
 
             append_textbox(self, paragraph, block)
+        elif isinstance(block, Shape) and block.kind == "container":
+            from .groups import append_group
+            append_group(self, paragraph, block)
+        elif isinstance(block, Shape) and block.kind in {"rect", "line", "ellipse", "textart"}:
+            from .textboxes import append_native_shape
+
+            append_native_shape(self, paragraph, block)
         elif isinstance(block, (Shape, Memo)):
             paragraph.add_run(block.text)
             self.warn(type(block).__name__ + " is exported as body text; its native control/placement is not preserved.")
@@ -663,7 +786,8 @@ class _Writer:
         note_id = len(part.element) - 1
         reference = _element(paragraph._p, "r")
         self.note_run_properties(reference, block.reference_run_properties)
-        _element(reference, kind + "Reference", id=note_id)
+        reference_node = _element(reference, kind + "Reference", id=note_id)
+        self.native.note(reference_node, block)
         item = _element(part.element, kind, id=note_id)
         # Build through a real story container so tables, hyperlinks, math and
         # pictures resolve and serialize against the note's own relationships.

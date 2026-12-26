@@ -347,6 +347,7 @@ class Shape:
     has_fill_node: bool = True
     has_text_margin_node: bool = True
     nested_blocks: list[object] = field(default_factory=list)
+    group_children: list[object] = field(default_factory=list)
 
 
 @dataclass

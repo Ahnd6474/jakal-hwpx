@@ -28,7 +28,9 @@ def signature(node):
 def store_carriers(document):
     from ..._hancom_hwpx_write import _word_effect_from_field_name
     records = []
-    for index, section in enumerate(document.sections):
+    roots = [(section.path, index, section) for index, section in enumerate(document.sections)]
+    roots.extend((path, None, document.get_part(path)) for path in document.list_part_paths() if path.startswith("Contents/masterpage") and path.endswith(".xml"))
+    for part_path, index, section in roots:
         pending = []
         for paragraph in section.root_element.iter(qname("hp", "p")):
             groups = []
@@ -61,12 +63,13 @@ def store_carriers(document):
                 parent = node.getparent()
                 path.append(parent.index(node))
                 node = parent
-            records.append({"section": index, "path": path[::-1], "hash": signature(paragraph), "groups": groups})
+            records.append({"section": index, "part": part_path, "path": path[::-1], "hash": signature(paragraph), "groups": groups})
         if pending:
             section.mark_modified()
     if records:
         root = etree.Element("{" + NS + "}properties", version="1", headerHash=signature(document.header.readonly_root_element))
-        root.text = json.dumps(records, ensure_ascii=True)
+        from .native_properties import set_record_text
+        set_record_text(root, json.dumps(records, ensure_ascii=True).encode("utf-8"))
         document.add_part(PART, etree.tostring(root, encoding="UTF-8", xml_declaration=True))
 
 
@@ -84,12 +87,14 @@ def inflate_carriers(document):
         return document, ["Native HWPX styles changed; obsolete Word property attachments were discarded."]
     result = deepcopy(document)
     targets, skipped = [], 0
-    for record in json.loads(root.text or "[]"):
+    from .native_properties import record_text
+    for record in json.loads(record_text(root)):
         try:
-            paragraph = result.sections[record["section"]].root_element
+            paragraph = (result.get_part(record["part"]).root_element if record.get("part")
+                         else result.sections[record["section"]].root_element)
             for index in record["path"]:
                 paragraph = paragraph[index]
-        except IndexError:
+        except (IndexError, KeyError):
             skipped += 1
             continue
         if paragraph.tag != qname("hp", "p") or signature(paragraph) != record["hash"]:
