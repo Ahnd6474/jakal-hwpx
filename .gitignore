@@ -7,7 +7,6 @@ all_hwpx_flat/
 .tmp_build/
 .tox/
 .venv/
-GitHubjakal-hwpx.tox.pytest_cache/
 
 # Local corpora and scratch files kept outside Git
 hard_case/
@@ -36,6 +35,8 @@ examples/promo/output/
 # Test and runtime temp artifacts
 pytest-cache-files-*/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .pytest-temp-*/
 .pytest-temp-validation-issue/
 tests/_tmp_pytest/*/
