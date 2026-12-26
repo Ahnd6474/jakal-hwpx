@@ -10,6 +10,8 @@
 | [hancom-document.md](./hancom-document.md) | `Document` 공통 문서 모델과 `HancomDocument` 호환 별칭을 설명합니다. |
 | [word-document.md](./word-document.md) | `WordDocument(Document)`의 원본 보존, Word 전용 편집, 파이썬 기반 HWP/HWPX 변환을 설명합니다. |
 | [docx-fidelity-benchmark.md](./docx-fidelity-benchmark.md) | 직접 생성한 대표 DOCX와 현재 변환 재현 범위를 기록합니다. |
+| [docx-word-corpus.md](./docx-word-corpus.md) | 실제 Word 재저장을 거친 복합 문서 코퍼스의 검증 방법과 남은 차이를 기록합니다. |
+| [docx-group-story-roundtrip.md](./docx-group-story-roundtrip.md) | 그룹 도형, 캡션, 머리말·꼬리말과 바탕쪽의 반복 왕복 검증을 기록합니다. |
 | [hwpx-document.md](./hwpx-document.md) | `HwpxDocument`의 HWPX package, XML part, selector, append API, validation API를 설명합니다. HWPX 내부 구조를 직접 다룰 때 봅니다. |
 | [hwp-document.md](./hwp-document.md) | `HwpDocument`의 HWP 전용 객체 API를 설명합니다. 기존 `.hwp`를 직접 편집하거나 HWP native wrapper를 써야 할 때 봅니다. |
 | [bridge-and-binary.md](./bridge-and-binary.md) | `HwpHwpxBridge`와 `HwpBinaryDocument`를 설명합니다. 변환 경로를 고정하거나 HWP stream/record를 조사할 때 봅니다. |

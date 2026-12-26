@@ -175,6 +175,16 @@ HWPX SaveAs removes that addon part, so supplementary Word formatting and object
 stored only there are not guaranteed across that external resave. Some other complex
 documents still have layout differences; see the dated results in the
 [fidelity benchmark](docs/docx-fidelity-benchmark.md#2026-11-05-복잡한-문서의-양방향-왕복-검증).
+The previously failing 19-page feature matrix now retains its content, control hosts,
+and all 19 pages through three round trips, including resaving the intermediate DOCX
+in Microsoft Word 16.0. Word retains 19 pages before and after SaveAs; the returned
+HWPX matches the source's Hancom PDF pixel for pixel at 120dpi. This is a measured
+result for this sample, not a guarantee for every document. See the feature-matrix
+follow-up in the benchmark and `scripts/validate_docx_word_resave.py` to reproduce it.
+The [expanded Word corpus audit](docs/docx-word-corpus.md) records additional reports,
+forms and math templates, including remaining failures. Run
+`python scripts/validate_docx_word_corpus.py --render-hwpx` on Windows with Word and
+Hancom installed to compare native resaves, content and page rendering across samples.
 
 To isolate body text, tables and editable equations from native drawings, pictures,
 automatic numbers and page decorations, run:
@@ -286,6 +296,8 @@ OMML/Hancom math; other structures and embedded objects have limits.
 See the [DOCX addon guide](docs/docx-addon.md),
 [WordDocument API and export limits](docs/word-document.md), and
 [formatting and foreground-render verification](docs/docx-fidelity-benchmark.md).
+See also [group shapes and header/footer Word resave verification](docs/docx-group-story-roundtrip.md)
+for repeated native Word round trips and remaining math layout differences.
 
 ## Direct HWPX authoring
 
